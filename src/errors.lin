@@ -1,0 +1,305 @@
+//! Structured error types, grid coordinates, options, and reusable search workspace.
+
+/// Classification of pathfinding error conditions.
+pub enum PathErrorKind {
+	/// Invalid grid dimensions, non-positive or non-finite tile cost, or invalid configuration.
+	InvalidGrid
+	/// Grid coordinate lies outside `[0, width) x [0, height)`.
+	OutOfBounds
+	/// Grid cell budget or search node expansion limit was exceeded.
+	LimitExceeded
+}
+
+def PathErrorKind {
+	/// Returns the canonical machine-friendly name of this error kind.
+	pub fun ToString(self) -> String {
+		match self {
+			.InvalidGrid => "InvalidGrid"
+			.OutOfBounds => "OutOfBounds"
+			.LimitExceeded => "LimitExceeded"
+		}
+	}
+}
+
+/// Structured error returned by fallible pathfinding operations.
+pub struct PathError {
+	pub kind: PathErrorKind
+	pub message: String
+}
+
+def PathError {
+	/// Creates a new `PathError`.
+	pub fun New(kind: PathErrorKind, message: String) -> PathError {
+		PathError{ kind: kind; message: message }
+	}
+
+	/// Formats the error as `"pathfinding: <Kind>: <message>"`.
+	pub fun ToString(self) -> String {
+		if self.message.Len() == 0 { return "pathfinding: " + self.kind.ToString() }
+		"pathfinding: " + self.kind.ToString() + ": " + self.message
+	}
+}
+
+/// Integer 2D grid coordinate.
+pub struct GridPos {
+	pub x: I32
+	pub y: I32
+}
+
+def GridPos {
+	/// Creates a new `GridPos`.
+	@NoGC
+	@Inline
+	pub fun New(x: I32, y: I32) -> GridPos {
+		GridPos{ x: x; y: y }
+	}
+
+	/// Returns `true` when both coordinates match.
+	@NoGC
+	@Inline
+	pub fun Equals(self, other: GridPos) -> Bool {
+		self.x == other.x && self.y == other.y
+	}
+
+	/// Formats the coordinate as `"(x, y)"`.
+	pub fun ToString(self) -> String {
+		"(" + (self.x as I64).ToString() + ", " + (self.y as I64).ToString() + ")"
+	}
+}
+
+/// Search configuration shared across A*, JPS, Dijkstra, Flow Field, and smoothing.
+pub struct PathOptions {
+	/// Permit 8-directional diagonal movement when `true`; restrict to 4-directional cardinal steps when `false`.
+	pub allowDiagonal: Bool = true
+	/// Permit diagonal movement past a blocked adjacent cardinal corner when `true`.
+	/// When `false`, both adjacent cardinal neighbors must be walkable to move diagonally.
+	pub allowCornerCutting: Bool = false
+	/// Hard cap on expanded nodes per search to prevent runaway work on huge maps.
+	pub maxNodesExpanded: I64 = 1000000
+}
+
+def PathOptions {
+	/// Returns default 8-direction options without corner cutting.
+	pub fun Default() -> PathOptions {
+		PathOptions{
+			allowDiagonal: true
+			allowCornerCutting: false
+			maxNodesExpanded: 1000000
+		}
+	}
+}
+
+/// Reusable pre-allocated scratch buffers eliminating heap allocation on repeated searches.
+///
+/// Each worker coroutine should own an independent `PathWorkspace`.
+pub struct PathWorkspace {
+	gScore: List[F64]
+	parent: List[I32]
+	seenGen: List[U32]
+	closedGen: List[U32]
+	heapIdx: List[I32]
+	heapF: List[F64]
+	heapG: List[F64]
+	jumpScratch: List[GridPos]
+	generation: U32
+	lastExpanded: I64
+	lastCost: F64
+	lastLimitExceeded: Bool
+}
+
+def PathWorkspace {
+	/// Creates an empty workspace that grows lazily on first use.
+	pub fun New() -> PathWorkspace {
+		PathWorkspace{
+			gScore: []
+			parent: []
+			seenGen: []
+			closedGen: []
+			heapIdx: []
+			heapF: []
+			heapG: []
+			jumpScratch: []
+			generation: 0u32
+			lastExpanded: 0
+			lastCost: 0.0
+			lastLimitExceeded: false
+		}
+	}
+
+	/// Creates a workspace pre-allocated for a `width x height` grid.
+	pub fun WithCapacity(width: I32, height: I32) -> PathWorkspace {
+		var cells: I64 = 0
+		if width > 0 && height > 0 {
+			cells = width as I64 * height as I64
+		}
+		var ws = PathWorkspace.New()
+		ws.EnsureCapacity(cells)
+		ws
+	}
+
+	/// Ensures internal arrays hold at least `cellCount` entries.
+	pub fun EnsureCapacity(var self, cellCount: I64) {
+		if cellCount <= 0 { return }
+		if self.gScore.Len() < cellCount {
+			self.gScore.Reserve(cellCount)
+			self.parent.Reserve(cellCount)
+			self.seenGen.Reserve(cellCount)
+			self.closedGen.Reserve(cellCount)
+			var i = self.gScore.Len()
+			for i < cellCount {
+				self.gScore.Push(0.0)
+				self.parent.Push(-1i32)
+				self.seenGen.Push(0u32)
+				self.closedGen.Push(0u32)
+				i += 1
+			}
+		}
+	}
+
+	/// Resets per-search state using O(1) generation stamping (wraps cleanly at `U32::MAX`).
+	pub fun BeginSearch(var self, cellCount: I64) -> U32 {
+		self.EnsureCapacity(cellCount)
+		self.heapIdx.Clear()
+		self.heapF.Clear()
+		self.heapG.Clear()
+		self.lastExpanded = 0
+		self.lastCost = 0.0
+		self.lastLimitExceeded = false
+		if self.generation == 0xFFFFFFFFu32 {
+			var i: I64 = 0
+			let n = self.seenGen.Len()
+			for i < n {
+				self.seenGen[i] = 0u32
+				self.closedGen[i] = 0u32
+				i += 1
+			}
+			self.generation = 1u32
+		} else {
+			self.generation = self.generation + 1u32
+		}
+		self.generation
+	}
+
+	/// Returns the number of nodes expanded in the most recent search.
+	@NoGC
+	@Inline
+	pub fun LastExpanded(self) -> I64 {
+		self.lastExpanded
+	}
+
+	/// Returns the exact total cost of the path found by the most recent search (`0.0` if none).
+	@NoGC
+	@Inline
+	pub fun LastCost(self) -> F64 {
+		self.lastCost
+	}
+
+	/// Returns `true` if the most recent search stopped early due to `maxNodesExpanded`.
+	@NoGC
+	@Inline
+	pub fun LastLimitExceeded(self) -> Bool {
+		self.lastLimitExceeded
+	}
+
+	/// Pushes `(idx, f, g)` onto the binary min-heap, tie-breaking equal `f` by larger `g`.
+	pub fun HeapPush(var self, idx: I32, f: F64, g: F64) {
+		var i = self.heapIdx.Len()
+		self.heapIdx.Push(idx)
+		self.heapF.Push(f)
+		self.heapG.Push(g)
+		for i > 0 {
+			let p = (i - 1) / 2
+			let pf = self.heapF[p]
+			let pg = self.heapG[p]
+			if f < pf || f == pf && g > pg {
+				self.heapIdx[i] = self.heapIdx[p]
+				self.heapF[i] = pf
+				self.heapG[i] = pg
+				i = p
+			} else {
+				break
+			}
+		}
+		self.heapIdx[i] = idx
+		self.heapF[i] = f
+		self.heapG[i] = g
+	}
+
+	/// Pops the minimum-priority node index, returning `-1` when the heap is empty.
+	pub fun HeapPop(var self) -> I32 {
+		let n = self.heapIdx.Len()
+		if n == 0 { return -1i32 }
+		let top = self.heapIdx[0]
+		let last = n - 1
+		if last == 0 {
+			self.heapIdx.Clear()
+			self.heapF.Clear()
+			self.heapG.Clear()
+			return top
+		}
+		let moveIdx = self.heapIdx[last]
+		let moveF = self.heapF[last]
+		let moveG = self.heapG[last]
+		_ = self.heapIdx.Pop()
+		_ = self.heapF.Pop()
+		_ = self.heapG.Pop()
+		var i: I64 = 0
+		for true {
+			let left = i * 2 + 1
+			if left >= last { break }
+			var best = left
+			var bestF = self.heapF[left]
+			var bestG = self.heapG[left]
+			let right = left + 1
+			if right < last {
+				let rf = self.heapF[right]
+				let rg = self.heapG[right]
+				if rf < bestF || rf == bestF && rg > bestG {
+					best = right
+					bestF = rf
+					bestG = rg
+				}
+			}
+			if bestF < moveF || bestF == moveF && bestG > moveG {
+				self.heapIdx[i] = self.heapIdx[best]
+				self.heapF[i] = bestF
+				self.heapG[i] = bestG
+				i = best
+			} else {
+				break
+			}
+		}
+		self.heapIdx[i] = moveIdx
+		self.heapF[i] = moveF
+		self.heapG[i] = moveG
+		top
+	}
+
+	/// Returns `true` when the priority queue has no remaining entries.
+	@NoGC
+	@Inline
+	pub fun HeapEmpty(self) -> Bool {
+		self.heapIdx.Len() == 0
+	}
+}
+
+/// Returns IEEE-754 positive infinity without division by zero.
+@NoGC
+@Inline
+pub fun PosInf() -> F64 {
+	let big: F64 = 1.0e308
+	big * 10.0
+}
+
+/// Reverses `list` in place.
+pub fun ReversePositions(var list: List[GridPos]) {
+	var lo: I64 = 0
+	var hi = list.Len() - 1
+	for lo < hi {
+		let tmp = list[lo]
+		list[lo] = list[hi]
+		list[hi] = tmp
+		lo += 1
+		hi -= 1
+	}
+}

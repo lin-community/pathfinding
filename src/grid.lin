@@ -1,0 +1,299 @@
+//! 2D uniform/weighted grid map with obstacle bit-bytes and movement helpers.
+
+import core.math
+
+/// Maximum allowed cell count in a single `GridMap` (4096 x 4096).
+pub const MAX_GRID_CELLS: I64 = 16777216
+
+/// Flat 2D grid storing obstacle flags (`0` walkable, `1` blocked) and tile traversal costs.
+pub struct GridMap {
+	width: I32
+	height: I32
+	blocked: List[U8]
+	costs: List[F64]
+	nonUnitCostCount: I64
+	minCost: F64
+}
+
+def GridMap {
+	/// Creates a walkable `width x height` grid with unit traversal cost (`1.0`).
+	///
+	/// Returns `.InvalidGrid` for non-positive dimensions or `.LimitExceeded` if
+	/// `width * height > MAX_GRID_CELLS`.
+	pub fun New(width: I32, height: I32) -> GridMap ! PathError {
+		if width <= 0 || height <= 0 {
+			return .Err(PathError.New(.InvalidGrid, "grid dimensions must be positive"))
+		}
+		let w = width as I64
+		let h = height as I64
+		if w > MAX_GRID_CELLS / h {
+			return .Err(PathError.New(.LimitExceeded, "grid cell count exceeds MAX_GRID_CELLS"))
+		}
+		let total = w * h
+		let blocked = List[U8].WithCapacity(total)
+		let costs = List[F64].WithCapacity(total)
+		var i: I64 = 0
+		for i < total {
+			blocked.Push(0u8)
+			costs.Push(1.0)
+			i += 1
+		}
+		.Ok(GridMap{
+			width: width
+			height: height
+			blocked: blocked
+			costs: costs
+			nonUnitCostCount: 0
+			minCost: 1.0
+		})
+	}
+
+	/// Grid width in cells.
+	@NoGC
+	@Inline
+	pub fun Width(self) -> I32 {
+		self.width
+	}
+
+	/// Grid height in cells.
+	@NoGC
+	@Inline
+	pub fun Height(self) -> I32 {
+		self.height
+	}
+
+	/// Total cell count (`width * height`).
+	@NoGC
+	@Inline
+	pub fun CellCount(self) -> I64 {
+		self.width as I64 * self.height as I64
+	}
+
+	/// Returns `true` when `(x, y)` lies inside `[0, width) x [0, height)`.
+	@NoGC
+	@Inline
+	pub fun InBounds(self, x: I32, y: I32) -> Bool {
+		x >= 0 && y >= 0 && x < self.width && y < self.height
+	}
+
+	/// Converts an in-bounds `(x, y)` coordinate to its flat row-major index.
+	@NoGC
+	@Inline
+	pub fun Index(self, x: I32, y: I32) -> I64 {
+		y as I64 * self.width as I64 + x as I64
+	}
+
+	/// Converts a flat index back to `GridPos`.
+	@NoGC
+	@Inline
+	pub fun PosOf(self, idx: I64) -> GridPos {
+		let w = self.width as I64
+		GridPos{ x: (idx % w) as I32; y: (idx / w) as I32 }
+	}
+
+	/// Returns `true` when `(x, y)` is blocked or out of bounds.
+	@NoGC
+	@Inline
+	pub fun IsBlocked(self, x: I32, y: I32) -> Bool {
+		if x < 0 || y < 0 || x >= self.width || y >= self.height { return true }
+		self.blocked[y as I64 * self.width as I64 + x as I64] != 0u8
+	}
+
+	/// Sets obstacle state for `(x, y)`. Out-of-bounds coordinates are safely ignored.
+	pub fun SetBlocked(var self, x: I32, y: I32, blocked: Bool) {
+		if !self.InBounds(x, y) { return }
+		let idx = self.Index(x, y)
+		self.blocked[idx] = if blocked { 1u8 } else { 0u8 }
+	}
+
+	/// Checked variant of `SetBlocked` returning `.OutOfBounds` on invalid coordinates.
+	pub fun TrySetBlocked(var self, x: I32, y: I32, blocked: Bool) -> Unit ! PathError {
+		if !self.InBounds(x, y) {
+			return .Err(PathError.New(.OutOfBounds, "coordinate out of grid bounds"))
+		}
+		let idx = self.Index(x, y)
+		self.blocked[idx] = if blocked { 1u8 } else { 0u8 }
+		.Ok(.())
+	}
+
+	/// Marks the inclusive rectangle `[x0..x1] x [y0..y1]` as blocked or walkable.
+	pub fun SetBlockedRect(var self, x0: I32, y0: I32, x1: I32, y1: I32, blocked: Bool) {
+		var minX = if x0 < x1 { x0 } else { x1 }
+		var maxX = if x0 > x1 { x0 } else { x1 }
+		var minY = if y0 < y1 { y0 } else { y1 }
+		var maxY = if y0 > y1 { y0 } else { y1 }
+		if minX < 0 {
+			minX = 0
+		}
+		if minY < 0 {
+			minY = 0
+		}
+		if maxX >= self.width {
+			maxX = self.width - 1
+		}
+		if maxY >= self.height {
+			maxY = self.height - 1
+		}
+		let v: U8 = if blocked { 1u8 } else { 0u8 }
+		var y = minY
+		for y <= maxY {
+			var x = minX
+			let row = y as I64 * self.width as I64
+			for x <= maxX {
+				self.blocked[row + x as I64] = v
+				x += 1
+			}
+			y += 1
+		}
+	}
+
+	/// Sets traversal cost multiplier for `(x, y)` (must be finite and `> 0.0`).
+	/// Out-of-bounds or invalid cost values are safely ignored.
+	pub fun SetCost(var self, x: I32, y: I32, cost: F64) {
+		if !self.InBounds(x, y) { return }
+		if !math.IsFinite(cost) || cost <= 0.0 { return }
+		self.ApplyCost(self.Index(x, y), cost)
+	}
+
+	/// Checked variant of `SetCost` returning `.OutOfBounds` or `.InvalidGrid`.
+	pub fun TrySetCost(var self, x: I32, y: I32, cost: F64) -> Unit ! PathError {
+		if !self.InBounds(x, y) {
+			return .Err(PathError.New(.OutOfBounds, "coordinate out of grid bounds"))
+		}
+		if !math.IsFinite(cost) || cost <= 0.0 {
+			return .Err(PathError.New(.InvalidGrid, "tile cost must be finite and > 0"))
+		}
+		self.ApplyCost(self.Index(x, y), cost)
+		.Ok(.())
+	}
+
+	fun ApplyCost(var self, idx: I64, cost: F64) {
+		let old = self.costs[idx]
+		if old == cost { return }
+		if old == 1.0 && cost != 1.0 {
+			self.nonUnitCostCount += 1
+		} else if old != 1.0 && cost == 1.0 {
+			self.nonUnitCostCount -= 1
+		}
+		self.costs[idx] = cost
+		if cost < self.minCost {
+			self.minCost = cost
+		} else if old == self.minCost && cost > old {
+			let n = self.costs.Len()
+			var mc = self.costs[0]
+			var i: I64 = 1
+			for i < n {
+				let c = self.costs[i]
+				if c < mc {
+					mc = c
+				}
+				i += 1
+			}
+			self.minCost = mc
+		}
+	}
+
+	/// Returns the traversal cost multiplier at `(x, y)` (`+Inf` when out of bounds).
+	@NoGC
+	@Inline
+	pub fun CostAt(self, x: I32, y: I32) -> F64 {
+		if !self.InBounds(x, y) { return PosInf() }
+		self.costs[y as I64 * self.width as I64 + x as I64]
+	}
+
+	/// Returns `true` when every tile has unit cost (`1.0`).
+	@NoGC
+	@Inline
+	pub fun IsUniform(self) -> Bool {
+		self.nonUnitCostCount == 0
+	}
+
+	/// Returns the minimum tile cost across the entire grid (used to keep heuristics admissible).
+	@NoGC
+	@Inline
+	pub fun MinCost(self) -> F64 {
+		self.minCost
+	}
+
+	/// Returns `true` when moving one step from `(x, y)` by `(dx, dy)` is legal.
+	///
+	/// For diagonal moves (`dx != 0 && dy != 0`) with `!allowCornerCutting`, both adjacent
+	/// cardinal neighbors `(x + dx, y)` and `(x, y + dy)` must also be walkable.
+	@NoGC
+	@Inline
+	pub fun CanStep(self, x: I32, y: I32, dx: I32, dy: I32, allowCornerCutting: Bool) -> Bool {
+		let nx = x + dx
+		let ny = y + dy
+		if self.IsBlocked(nx, ny) { return false }
+		if dx != 0 && dy != 0 && !allowCornerCutting {
+			if self.IsBlocked(x + dx, y) || self.IsBlocked(x, y + dy) { return false }
+		}
+		true
+	}
+}
+
+/// Admissible octile distance heuristic between `a` and `b`.
+@NoGC
+@Inline
+pub fun OctileDistance(a: GridPos, b: GridPos) -> F64 {
+	let dx = math.AbsI64(a.x as I64 - b.x as I64) as F64
+	let dy = math.AbsI64(a.y as I64 - b.y as I64) as F64
+	let lo = if dx < dy { dx } else { dy }
+	let hi = if dx > dy { dx } else { dy }
+	hi - lo + math.SQRT2 * lo
+}
+
+/// Admissible Manhattan distance heuristic for 4-directional movement.
+@NoGC
+@Inline
+pub fun ManhattanDistance(a: GridPos, b: GridPos) -> F64 {
+	let dx = math.AbsI64(a.x as I64 - b.x as I64) as F64
+	let dy = math.AbsI64(a.y as I64 - b.y as I64) as F64
+	dx + dy
+}
+
+/// Computes the exact traversal cost along a cell-by-cell path (or `+Inf` if invalid).
+pub fun PathCost(map: GridMap, path: List[GridPos]) -> F64 {
+	let n = path.Len()
+	if n == 0 { return PosInf() }
+	if map.IsBlocked(path[0].x, path[0].y) { return PosInf() }
+	var total: F64 = 0.0
+	var i: I64 = 1
+	for i < n {
+		let prev = path[i - 1]
+		let cur = path[i]
+		let dx = cur.x as I64 - prev.x as I64
+		let dy = cur.y as I64 - prev.y as I64
+		if map.IsBlocked(cur.x, cur.y) { return PosInf() }
+		let adx = math.AbsI64(dx)
+		let ady = math.AbsI64(dy)
+		if adx > 1 || ady > 1 || adx == 0 && ady == 0 { return PosInf() }
+		let stepLen = if adx != 0 && ady != 0 { math.SQRT2 } else { 1.0 }
+		total += stepLen * map.CostAt(cur.x, cur.y)
+		i += 1
+	}
+	total
+}
+
+/// Verifies every consecutive pair in `path` is in-bounds, walkable, adjacent, and respects `opts`.
+pub fun ValidatePath(map: GridMap, path: List[GridPos], opts: PathOptions) -> Bool {
+	let n = path.Len()
+	if n == 0 { return false }
+	if map.IsBlocked(path[0].x, path[0].y) { return false }
+	var i: I64 = 1
+	for i < n {
+		let prev = path[i - 1]
+		let cur = path[i]
+		let dx = cur.x - prev.x
+		let dy = cur.y - prev.y
+		let adx = math.AbsI64(dx as I64)
+		let ady = math.AbsI64(dy as I64)
+		if adx > 1 || ady > 1 || adx == 0 && ady == 0 { return false }
+		if adx != 0 && ady != 0 && !opts.allowDiagonal { return false }
+		if !map.CanStep(prev.x, prev.y, dx, dy, opts.allowCornerCutting) {
+			return false
+		}
+		i += 1
+	}
+	true
+}

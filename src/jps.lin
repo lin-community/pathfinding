@@ -1,0 +1,336 @@
+//! Iterative Jump Point Search (JPS) for uniform-cost 8-direction grids.
+//!
+//! Automatically falls back to A* when `opts.allowDiagonal` is `false` or when the map
+//! contains non-unit tile costs (`!map.IsUniform()`).
+
+import core.math
+
+/// Finds a shortest path using Jump Point Search on uniform 8-direction grids,
+/// falling back cleanly to `FindAStar` on weighted or 4-direction grids.
+pub fun FindJps(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, var ws: PathWorkspace) -> ?List[GridPos] {
+	var out: List[GridPos] = []
+	if FindJpsInto(map, start, goal, opts, var ws, var out) { return .Some(out) }
+	.None
+}
+
+/// Zero-overhead variant of `FindJps` writing the expanded cell-by-cell path into `out`.
+pub fun FindJpsInto(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, var ws: PathWorkspace, var out: List[GridPos]) -> Bool {
+	if !opts.allowDiagonal || !map.IsUniform() {
+		return FindAStarInto(map, start, goal, opts, var ws, var out)
+	}
+	out.Clear()
+	if map.IsBlocked(start.x, start.y) || map.IsBlocked(goal.x, goal.y) {
+		ws.lastExpanded = 0
+		ws.lastCost = 0.0
+		ws.lastLimitExceeded = false
+		return false
+	}
+	if start.Equals(goal) {
+		ws.lastExpanded = 0
+		ws.lastCost = 0.0
+		ws.lastLimitExceeded = false
+		out.Push(start)
+		return true
+	}
+
+	let w = map.Width()
+	let h = map.Height()
+	let w64 = w as I64
+	let total = w64 * h as I64
+	let gen = ws.BeginSearch(total)
+	let startIdx = start.y as I64 * w64 + start.x as I64
+	let goalIdx = goal.y as I64 * w64 + goal.x as I64
+	let allowCut = opts.allowCornerCutting
+	let limit = if opts.maxNodesExpanded > 0 { opts.maxNodesExpanded } else { 0 }
+
+	ws.gScore[startIdx] = 0.0
+	ws.parent[startIdx] = -1i32
+	ws.seenGen[startIdx] = gen
+	ws.HeapPush(startIdx as I32, OctileDistance(start, goal), 0.0)
+
+	var expanded: I64 = 0
+	for !ws.HeapEmpty() {
+		let curI32 = ws.HeapPop()
+		let cur = curI32 as I64
+		if ws.closedGen[cur] == gen { continue }
+		if cur == goalIdx {
+			ws.lastExpanded = expanded
+			ws.lastCost = ws.gScore[cur]
+			ExpandJumpPath(map, ws.parent, cur, var ws.jumpScratch, var out)
+			return true
+		}
+		if expanded >= limit {
+			ws.lastExpanded = expanded
+			ws.lastLimitExceeded = true
+			return false
+		}
+		ws.closedGen[cur] = gen
+		expanded += 1
+
+		let cx = (cur % w64) as I32
+		let cy = (cur / w64) as I32
+		let p = ws.parent[cur] as I64
+		let curG = ws.gScore[cur]
+
+		if p < 0 {
+			// Start node: probe all 8 legal directions.
+			var d: I64 = 0
+			for d < 8 {
+				let dx = JPS_DIR_X[d]
+				let dy = JPS_DIR_Y[d]
+				if map.CanStep(cx, cy, dx, dy, allowCut) {
+					TryJumpNeighbor(map, cx, cy, dx, dy, curI32, curG, goal, allowCut, gen, var ws)
+				}
+				d += 1
+			}
+			continue
+		}
+
+		let px = (p % w64) as I32
+		let py = (p / w64) as I32
+		let dx = SignI32(cx - px)
+		let dy = SignI32(cy - py)
+
+		if dx != 0 && dy != 0 {
+			// Diagonal arrival: natural neighbors are (dx, 0), (0, dy), (dx, dy).
+			if !map.IsBlocked(cx + dx, cy) {
+				TryJumpNeighbor(map, cx, cy, dx, 0i32, curI32, curG, goal, allowCut, gen, var ws)
+			}
+			if !map.IsBlocked(cx, cy + dy) {
+				TryJumpNeighbor(map, cx, cy, 0i32, dy, curI32, curG, goal, allowCut, gen, var ws)
+			}
+			if map.CanStep(cx, cy, dx, dy, allowCut) {
+				TryJumpNeighbor(map, cx, cy, dx, dy, curI32, curG, goal, allowCut, gen, var ws)
+			}
+			if allowCut {
+				// Standard Harabor & Grastien forced neighbors for diagonal moves.
+				if map.IsBlocked(cx - dx, cy) && !map.IsBlocked(cx - dx, cy + dy) {
+					TryJumpNeighbor(map, cx, cy, -dx, dy, curI32, curG, goal, allowCut, gen, var ws)
+				}
+				if map.IsBlocked(cx, cy - dy) && !map.IsBlocked(cx + dx, cy - dy) {
+					TryJumpNeighbor(map, cx, cy, dx, -dy, curI32, curG, goal, allowCut, gen, var ws)
+				}
+			}
+		} else if dx != 0 {
+			// Horizontal arrival.
+			if !map.IsBlocked(cx + dx, cy) {
+				TryJumpNeighbor(map, cx, cy, dx, 0i32, curI32, curG, goal, allowCut, gen, var ws)
+			}
+			if allowCut {
+				if map.IsBlocked(cx, cy - 1i32) && !map.IsBlocked(cx + dx, cy - 1i32) {
+					TryJumpNeighbor(map, cx, cy, dx, -1i32, curI32, curG, goal, allowCut, gen, var ws)
+				}
+				if map.IsBlocked(cx, cy + 1i32) && !map.IsBlocked(cx + dx, cy + 1i32) {
+					TryJumpNeighbor(map, cx, cy, dx, 1i32, curI32, curG, goal, allowCut, gen, var ws)
+				}
+			} else {
+				// Strict no-corner-cutting: perpendicular cell (cx, cy+s) is forced
+				// when (cx-dx, cy+s) is blocked.
+				if map.IsBlocked(cx - dx, cy - 1i32) && !map.IsBlocked(cx, cy - 1i32) {
+					TryJumpNeighbor(map, cx, cy, 0i32, -1i32, curI32, curG, goal, allowCut, gen, var ws)
+					if map.CanStep(cx, cy, dx, -1i32, false) {
+						TryJumpNeighbor(map, cx, cy, dx, -1i32, curI32, curG, goal, allowCut, gen, var ws)
+					}
+				}
+				if map.IsBlocked(cx - dx, cy + 1i32) && !map.IsBlocked(cx, cy + 1i32) {
+					TryJumpNeighbor(map, cx, cy, 0i32, 1i32, curI32, curG, goal, allowCut, gen, var ws)
+					if map.CanStep(cx, cy, dx, 1i32, false) {
+						TryJumpNeighbor(map, cx, cy, dx, 1i32, curI32, curG, goal, allowCut, gen, var ws)
+					}
+				}
+			}
+		} else {
+			// Vertical arrival.
+			if !map.IsBlocked(cx, cy + dy) {
+				TryJumpNeighbor(map, cx, cy, 0i32, dy, curI32, curG, goal, allowCut, gen, var ws)
+			}
+			if allowCut {
+				if map.IsBlocked(cx - 1i32, cy) && !map.IsBlocked(cx - 1i32, cy + dy) {
+					TryJumpNeighbor(map, cx, cy, -1i32, dy, curI32, curG, goal, allowCut, gen, var ws)
+				}
+				if map.IsBlocked(cx + 1i32, cy) && !map.IsBlocked(cx + 1i32, cy + dy) {
+					TryJumpNeighbor(map, cx, cy, 1i32, dy, curI32, curG, goal, allowCut, gen, var ws)
+				}
+			} else {
+				if map.IsBlocked(cx - 1i32, cy - dy) && !map.IsBlocked(cx - 1i32, cy) {
+					TryJumpNeighbor(map, cx, cy, -1i32, 0i32, curI32, curG, goal, allowCut, gen, var ws)
+					if map.CanStep(cx, cy, -1i32, dy, false) {
+						TryJumpNeighbor(map, cx, cy, -1i32, dy, curI32, curG, goal, allowCut, gen, var ws)
+					}
+				}
+				if map.IsBlocked(cx + 1i32, cy - dy) && !map.IsBlocked(cx + 1i32, cy) {
+					TryJumpNeighbor(map, cx, cy, 1i32, 0i32, curI32, curG, goal, allowCut, gen, var ws)
+					if map.CanStep(cx, cy, 1i32, dy, false) {
+						TryJumpNeighbor(map, cx, cy, 1i32, dy, curI32, curG, goal, allowCut, gen, var ws)
+					}
+				}
+			}
+		}
+	}
+
+	ws.lastExpanded = expanded
+	false
+}
+
+const JPS_DIR_X: Slice[I32] = [1i32, -1i32, 0i32, 0i32, 1i32, 1i32, -1i32, -1i32]
+const JPS_DIR_Y: Slice[I32] = [0i32, 0i32, 1i32, -1i32, 1i32, -1i32, 1i32, -1i32]
+
+@NoGC
+@Inline
+fun SignI32(v: I32) -> I32 {
+	if v > 0i32 {
+		1i32
+	} else if v < 0i32 {
+		-1i32
+	} else {
+		0i32
+	}
+}
+
+fun TryJumpNeighbor(map: GridMap, cx: I32, cy: I32, dx: I32, dy: I32, curI32: I32, curG: F64, goal: GridPos, allowCut: Bool, gen: U32, var ws: PathWorkspace) {
+	let jp = Jump(map, cx, cy, dx, dy, goal, allowCut)
+	if jp < 0 { return }
+	let jIdx = jp as I64
+	if ws.closedGen[jIdx] == gen { return }
+	let w64 = map.Width() as I64
+	let jx = (jIdx % w64) as I32
+	let jy = (jIdx / w64) as I32
+	let adx = math.AbsI64((jx - cx) as I64) as F64
+	let ady = math.AbsI64((jy - cy) as I64) as F64
+	let dist = if dx != 0 && dy != 0 { adx * math.SQRT2 } else { adx + ady }
+	let tentative = curG + dist
+	if ws.seenGen[jIdx] != gen || tentative < ws.gScore[jIdx] {
+		ws.seenGen[jIdx] = gen
+		ws.gScore[jIdx] = tentative
+		ws.parent[jIdx] = curI32
+		ws.HeapPush(jp, tentative + OctileDistance(GridPos{ x: jx; y: jy }, goal), tentative)
+	}
+}
+
+/// Iterative jump scanning starting one step from `(sx, sy)` along `(dx, dy)`.
+/// Returns the flat index of the jump point, or `-1` if none exists in this ray.
+fun Jump(map: GridMap, sx: I32, sy: I32, dx: I32, dy: I32, goal: GridPos, allowCut: Bool) -> I32 {
+	let w = map.Width()
+	let h = map.Height()
+	let w64 = w as I64
+	let gx = goal.x
+	let gy = goal.y
+
+	if dx == 0 || dy == 0 {
+		return JumpStraight(map, sx, sy, dx, dy, w, h, w64, gx, gy, allowCut)
+	}
+
+	var x = sx
+	var y = sy
+	for true {
+		if !map.CanStep(x, y, dx, dy, allowCut) { return -1i32 }
+		x += dx
+		y += dy
+		let idx = y as I64 * w64 + x as I64
+		if x == gx && y == gy { return idx as I32 }
+		if allowCut {
+			if map.IsBlocked(x - dx, y) && !map.IsBlocked(x - dx, y + dy) || map.IsBlocked(x, y - dy) && !map.IsBlocked(x + dx, y - dy) {
+				return idx as I32
+			}
+		}
+		if JumpStraight(map, x, y, dx, 0i32, w, h, w64, gx, gy, allowCut) >= 0 {
+			return idx as I32
+		}
+		if JumpStraight(map, x, y, 0i32, dy, w, h, w64, gx, gy, allowCut) >= 0 {
+			return idx as I32
+		}
+	}
+	-1i32
+}
+
+/// Pure loop cardinal jump (zero recursion) with hoisted row indexing.
+fun JumpStraight(map: GridMap, sx: I32, sy: I32, dx: I32, dy: I32, w: I32, h: I32, w64: I64, gx: I32, gy: I32, allowCut: Bool) -> I32 {
+	let blocked = map.blocked
+	var x = sx + dx
+	var y = sy + dy
+	if dx != 0 {
+		if y < 0 || y >= h { return -1i32 }
+		let row = y as I64 * w64
+		let hasUp = y > 0i32
+		let hasDn = y + 1i32 < h
+		let dx64 = dx as I64
+		for x >= 0 && x < w {
+			let idx = row + x as I64
+			if blocked[idx] != 0u8 { return -1i32 }
+			if x == gx && y == gy { return idx as I32 }
+			if allowCut {
+				let hasNext = x + dx >= 0i32 && x + dx < w
+				if hasNext {
+					let nextIdx = idx + dx64
+					if hasUp && blocked[idx - w64] != 0u8 && blocked[nextIdx - w64] == 0u8 || hasDn && blocked[idx + w64] != 0u8 && blocked[nextIdx + w64] == 0u8 {
+						return idx as I32
+					}
+				}
+			} else {
+				let prevIdx = idx - dx64
+				if hasUp && blocked[prevIdx - w64] != 0u8 && blocked[idx - w64] == 0u8 || hasDn && blocked[prevIdx + w64] != 0u8 && blocked[idx + w64] == 0u8 {
+					return idx as I32
+				}
+			}
+			x += dx
+		}
+	} else {
+		if x < 0 || x >= w { return -1i32 }
+		let x64 = x as I64
+		let hasL = x > 0i32
+		let hasR = x + 1i32 < w
+		let stepY = dy as I64 * w64
+		var idx = y as I64 * w64 + x64
+		for y >= 0 && y < h {
+			if blocked[idx] != 0u8 { return -1i32 }
+			if x == gx && y == gy { return idx as I32 }
+			if allowCut {
+				let hasNext = y + dy >= 0i32 && y + dy < h
+				if hasNext {
+					let nextIdx = idx + stepY
+					if hasL && blocked[idx - 1] != 0u8 && blocked[nextIdx - 1] == 0u8 || hasR && blocked[idx + 1] != 0u8 && blocked[nextIdx + 1] == 0u8 {
+						return idx as I32
+					}
+				}
+			} else {
+				let prevIdx = idx - stepY
+				if hasL && blocked[prevIdx - 1] != 0u8 && blocked[idx - 1] == 0u8 || hasR && blocked[prevIdx + 1] != 0u8 && blocked[idx + 1] == 0u8 {
+					return idx as I32
+				}
+			}
+			y += dy
+			idx += stepY
+		}
+	}
+	-1i32
+}
+
+/// Reconstructs the chain of jump points and expands each straight/diagonal span into grid steps.
+fun ExpandJumpPath(map: GridMap, parent: List[I32], goalIdx: I64, var jumps: List[GridPos], var out: List[GridPos]) {
+	out.Clear()
+	jumps.Clear()
+	var cur = goalIdx
+	for cur >= 0 {
+		jumps.Push(map.PosOf(cur))
+		cur = parent[cur] as I64
+	}
+	ReversePositions(var jumps)
+	if jumps.Len() == 0 { return }
+	out.Push(jumps[0])
+	var i: I64 = 1
+	for i < jumps.Len() {
+		let a = jumps[i - 1]
+		let b = jumps[i]
+		let dx = SignI32(b.x - a.x)
+		let dy = SignI32(b.y - a.y)
+		var x = a.x + dx
+		var y = a.y + dy
+		for x != b.x || y != b.y {
+			out.Push(GridPos{ x: x; y: y })
+			x += dx
+			y += dy
+		}
+		out.Push(b)
+		i += 1
+	}
+}

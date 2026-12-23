@@ -1,0 +1,82 @@
+@file:When(BuildTarget.IS_TEST)
+
+import core.math
+import std.testing
+
+// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-061 / #ISSUE-063. Keep the concurrent
+// spawn race test in its own early-running test file before allocation-heavy suites.
+@Test
+fun TestConcurrentIndependentWorkspacesRace(t: ^testing.Test) {
+	var map = match GridMap.New(32i32, 32i32) {
+		.Ok(m) => m
+		.Err(_) => {
+			t.Fail("failed to allocate race grid")
+			return
+		}
+	}
+	// Build deterministic obstacle rooms with narrow doorways.
+	var x: I32 = 0i32
+	for x < 32i32 {
+		if x != 5i32 && x != 16i32 && x != 27i32 {
+			map.SetBlocked(x, 10i32, true)
+		}
+		if x != 10i32 && x != 22i32 {
+			map.SetBlocked(x, 21i32, true)
+		}
+		x += 1i32
+	}
+	let opts = PathOptions.Default()
+	var refWs = PathWorkspace.WithCapacity(32i32, 32i32)
+	let start = GridPos.New(1i32, 1i32)
+	let goal = GridPos.New(30i32, 30i32)
+	let refCost = match FindDijkstra(map, start, goal, opts, var refWs) {
+		.Some(p) => PathCost(map, p)
+		.None => {
+			t.Fail("expected valid reference path in race map")
+			return
+		}
+	}
+
+	const WORKERS: I64 = 4
+	const ITERS: I64 = 200
+	let tasks: List[Task[Bool]] = []
+	var w: I64 = 0
+	for w < WORKERS {
+		tasks.Push(spawn RaceWorker(map, start, goal, opts, refCost, ITERS, w))
+		w += 1
+	}
+	var i: I64 = 0
+	for i < tasks.Len() {
+		t.Assert(tasks[i].Join(), "worker " + i.ToString() + " pathfinding mismatch")
+		i += 1
+	}
+}
+
+fun RaceWorker(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, refCost: F64, iters: I64, id: I64) -> Bool {
+	var ws = PathWorkspace.WithCapacity(map.Width(), map.Height())
+	var pathBuf: List[GridPos] = []
+	var ok = true
+	var i: I64 = 0
+	for i < iters {
+		let altStart = if (i + id) % 2 == 0 { start } else { goal }
+		let altGoal = if (i + id) % 2 == 0 { goal } else { start }
+		let found = if (i + id) % 2 == 0 { FindAStarInto(map, altStart, altGoal, opts, var ws, var pathBuf) } else { FindJpsInto(map, altStart, altGoal, opts, var ws, var pathBuf) }
+		if !found {
+			ok = false
+			break
+		}
+		if math.Abs(ws.LastCost() - refCost) > 1.0e-9 {
+			ok = false
+			break
+		}
+		if i % 40 == 0 {
+			let smooth = SmoothPath(map, pathBuf)
+			if smooth.Len() < 2 {
+				ok = false
+				break
+			}
+		}
+		i += 1
+	}
+	ok
+}

@@ -1,0 +1,530 @@
+@file:When(BuildTarget.IS_TEST)
+
+import core.math
+import std.testing
+
+struct TestRng {
+	state: U64
+}
+
+def TestRng {
+	fun New(seed: U64) -> TestRng {
+		TestRng{ state: if seed == 0u64 { 0x9E3779B97F4A7C15u64 } else { seed } }
+	}
+
+	fun NextU64(var self) -> U64 {
+		var x = self.state
+		x = x ^ x << 13
+		x = x ^ x >> 7
+		x = x ^ x << 17
+		self.state = x
+		x
+	}
+
+	fun NextI32(var self, bound: I32) -> I32 {
+		(self.NextU64() % bound as U64) as I32
+	}
+}
+
+fun MustNewGrid(t: ^testing.Test, w: I32, h: I32) -> GridMap {
+	match GridMap.New(w, h) {
+		.Ok(m) => m
+		.Err(e) => {
+			t.Fail("GridMap.New failed: " + e.ToString())
+			match GridMap.New(1i32, 1i32) {
+				.Ok(fallback) => fallback
+				.Err(_) => panic "unreachable"
+			}
+		}
+	}
+}
+
+fun BuildMaze256(t: ^testing.Test) -> GridMap {
+	let size: I32 = 256i32
+	var map = MustNewGrid(t, size, size)
+	// Vertical comb walls with alternating wide doorways near top/bottom.
+	var col: I32 = 8i32
+	var flip = false
+	for col < size - 4i32 {
+		var y: I32 = 0i32
+		for y < size {
+			let gap = if flip { y >= 4i32 && y <= 14i32 } else { y >= size - 15i32 && y <= size - 5i32 }
+			if !gap {
+				map.SetBlocked(col, y, true)
+			}
+			y += 1i32
+		}
+		flip = !flip
+		col += 8i32
+	}
+	map
+}
+
+@Test
+fun TestGridErrorsAndBounds(t: ^testing.Test) {
+	match GridMap.New(0i32, 10i32) {
+		.Ok(_) => t.Fail("zero width must fail")
+		.Err(e) => t.Equal(e.kind.ToString(), "InvalidGrid", "zero width kind")
+	}
+	match GridMap.New(10i32, -3i32) {
+		.Ok(_) => t.Fail("negative height must fail")
+		.Err(e) => t.Equal(e.kind.ToString(), "InvalidGrid", "negative height kind")
+	}
+	match GridMap.New(5000i32, 5000i32) {
+		.Ok(_) => t.Fail("oversized grid must fail")
+		.Err(e) => t.Equal(e.kind.ToString(), "LimitExceeded", "oversized kind")
+	}
+
+	var map = MustNewGrid(t, 8i32, 8i32)
+	t.Assert(map.IsUniform(), "new grid is uniform")
+	t.Assert(map.IsBlocked(-1i32, 0i32), "negative x is blocked")
+	t.Assert(map.IsBlocked(8i32, 0i32), "x==width is blocked")
+	t.Assert(map.IsBlocked(0i32, -1i32), "negative y is blocked")
+	t.Assert(map.IsBlocked(0i32, 8i32), "y==height is blocked")
+	t.Assert(!map.IsBlocked(3i32, 4i32), "interior cell walkable")
+
+	match map.TrySetBlocked(8i32, 0i32, true) {
+		.Ok(_) => t.Fail("OOB TrySetBlocked must fail")
+		.Err(e) => t.Equal(e.kind.ToString(), "OutOfBounds", "OOB blocked kind")
+	}
+	match map.TrySetCost(2i32, 2i32, 0.0) {
+		.Ok(_) => t.Fail("zero cost must fail")
+		.Err(e) => t.Equal(e.kind.ToString(), "InvalidGrid", "zero cost kind")
+	}
+	match map.TrySetCost(2i32, 2i32, -1.5) {
+		.Ok(_) => t.Fail("negative cost must fail")
+		.Err(e) => t.Equal(e.kind.ToString(), "InvalidGrid", "negative cost kind")
+	}
+	let nan = 0.0 / 0.0
+	match map.TrySetCost(2i32, 2i32, nan) {
+		.Ok(_) => t.Fail("NaN cost must fail")
+		.Err(e) => t.Equal(e.kind.ToString(), "InvalidGrid", "NaN cost kind")
+	}
+	match map.TrySetCost(2i32, 2i32, PosInf()) {
+		.Ok(_) => t.Fail("Inf cost must fail")
+		.Err(e) => t.Equal(e.kind.ToString(), "InvalidGrid", "Inf cost kind")
+	}
+	match map.TrySetCost(20i32, 2i32, 2.0) {
+		.Ok(_) => t.Fail("OOB cost must fail")
+		.Err(e) => t.Equal(e.kind.ToString(), "OutOfBounds", "OOB cost kind")
+	}
+
+	// Non-unit cost tracking & restoration back to uniform.
+	map.SetCost(2i32, 2i32, 3.0)
+	t.Assert(!map.IsUniform(), "weighted grid no longer uniform")
+	map.SetCost(3i32, 3i32, 0.5)
+	t.Assert(math.Abs(map.MinCost() - 0.5) < 1.0e-12, "minCost lowered to 0.5")
+	map.SetCost(3i32, 3i32, 1.0)
+	t.Assert(math.Abs(map.MinCost() - 1.0) < 1.0e-12, "minCost raised back to 1.0")
+	t.Assert(!map.IsUniform(), "still has one cell at cost 3.0")
+	map.SetCost(2i32, 2i32, 1.0)
+	t.Assert(map.IsUniform(), "restored back to uniform")
+}
+
+@Test
+fun TestSamePointUnreachableAndOob(t: ^testing.Test) {
+	var map = MustNewGrid(t, 10i32, 10i32)
+	var ws = PathWorkspace.New()
+	let opts = PathOptions.Default()
+
+	// Same point.
+	let p = GridPos.New(4i32, 4i32)
+	match FindAStar(map, p, p, opts, var ws) {
+		.Some(path) => {
+			t.Equal(path.Len(), 1, "same-point A* length")
+			t.Assert(path[0].Equals(p), "same-point A* value")
+		}
+		.None => t.Fail("same-point A* must succeed")
+	}
+	match FindJps(map, p, p, opts, var ws) {
+		.Some(path) => t.Equal(path.Len(), 1, "same-point JPS length")
+		.None => t.Fail("same-point JPS must succeed")
+	}
+	match FindDijkstra(map, p, p, opts, var ws) {
+		.Some(path) => t.Equal(path.Len(), 1, "same-point Dijkstra length")
+		.None => t.Fail("same-point Dijkstra must succeed")
+	}
+
+	// OOB start/goal.
+	match FindAStar(map, GridPos.New(-1i32, 0i32), p, opts, var ws) {
+		.Some(_) => t.Fail("OOB start A* must return None")
+		.None => {}
+	}
+	match FindJps(map, p, GridPos.New(10i32, 5i32), opts, var ws) {
+		.Some(_) => t.Fail("OOB goal JPS must return None")
+		.None => {}
+	}
+
+	// Blocked start/goal.
+	map.SetBlocked(0i32, 0i32, true)
+	match FindDijkstra(map, GridPos.New(0i32, 0i32), p, opts, var ws) {
+		.Some(_) => t.Fail("blocked start Dijkstra must return None")
+		.None => {}
+	}
+
+	// Fully enclosed goal -> unreachable.
+	map.SetBlocked(7i32, 6i32, true)
+	map.SetBlocked(7i32, 8i32, true)
+	map.SetBlocked(6i32, 7i32, true)
+	map.SetBlocked(8i32, 7i32, true)
+	match FindAStar(map, p, GridPos.New(7i32, 7i32), opts, var ws) {
+		.Some(_) => t.Fail("enclosed goal A* must return None")
+		.None => {}
+	}
+	match FindJps(map, p, GridPos.New(7i32, 7i32), opts, var ws) {
+		.Some(_) => t.Fail("enclosed goal JPS must return None")
+		.None => {}
+	}
+	match FindDijkstra(map, p, GridPos.New(7i32, 7i32), opts, var ws) {
+		.Some(_) => t.Fail("enclosed goal Dijkstra must return None")
+		.None => {}
+	}
+
+	// Limit exceeded.
+	let tinyOpts = PathOptions{ allowDiagonal: true; allowCornerCutting: false; maxNodesExpanded: 1 }
+	match FindDijkstra(map, GridPos.New(1i32, 1i32), GridPos.New(9i32, 9i32), tinyOpts, var ws) {
+		.Some(_) => t.Fail("limit=1 must fail on long path")
+		.None => t.Assert(ws.LastLimitExceeded(), "LastLimitExceeded set")
+	}
+}
+
+@Test
+fun TestNoCornerCuttingVsCornerCutting(t: ^testing.Test) {
+	// Diagonal pinch wall:
+	// . # .
+	// # . .
+	// (0,0) -> (1,1) is blocked without corner cutting, legal with corner cutting.
+	var map = MustNewGrid(t, 4i32, 4i32)
+	map.SetBlocked(1i32, 0i32, true)
+	map.SetBlocked(0i32, 1i32, true)
+	let start = GridPos.New(0i32, 0i32)
+	let goal = GridPos.New(1i32, 1i32)
+	var ws = PathWorkspace.New()
+
+	let strictOpts = PathOptions{
+		allowDiagonal: true
+		allowCornerCutting: false
+		maxNodesExpanded: 10000
+	}
+	match FindAStar(map, start, goal, strictOpts, var ws) {
+		.Some(_) => t.Fail("A* must not cut corner")
+		.None => {}
+	}
+	match FindJps(map, start, goal, strictOpts, var ws) {
+		.Some(_) => t.Fail("JPS must not cut corner")
+		.None => {}
+	}
+	match FindDijkstra(map, start, goal, strictOpts, var ws) {
+		.Some(_) => t.Fail("Dijkstra must not cut corner")
+		.None => {}
+	}
+	t.Assert(!HasLineOfSight(map, start, goal, false), "LOS must not cut corner")
+
+	let cutOpts = PathOptions{
+		allowDiagonal: true
+		allowCornerCutting: true
+		maxNodesExpanded: 10000
+	}
+	match FindAStar(map, start, goal, cutOpts, var ws) {
+		.Some(p) => t.Assert(math.Abs(PathCost(map, p) - math.SQRT2) < 1.0e-9, "A* corner-cut cost")
+		.None => t.Fail("A* must succeed with corner cutting")
+	}
+	match FindJps(map, start, goal, cutOpts, var ws) {
+		.Some(p) => t.Assert(math.Abs(PathCost(map, p) - math.SQRT2) < 1.0e-9, "JPS corner-cut cost")
+		.None => t.Fail("JPS must succeed with corner cutting")
+	}
+	match FindDijkstra(map, start, goal, cutOpts, var ws) {
+		.Some(p) => t.Assert(math.Abs(PathCost(map, p) - math.SQRT2) < 1.0e-9, "Dijkstra corner-cut cost")
+		.None => t.Fail("Dijkstra must succeed with corner cutting")
+	}
+	t.Assert(HasLineOfSight(map, start, goal, true), "LOS allows corner cut when enabled")
+}
+
+@Test
+fun TestDifferential200RandomMaps(t: ^testing.Test) {
+	var rng = TestRng.New(0x51A7F00DCAFE1234u64)
+	var ws = PathWorkspace.WithCapacity(64i32, 64i32)
+	var foundCount: I64 = 0
+	var m: I64 = 0
+	for m < 200 {
+		let w = 32i32 + rng.NextI32(33i32)
+		let h = 32i32 + rng.NextI32(33i32)
+		var map = MustNewGrid(t, w, h)
+		let density = 18 + (rng.NextU64() % 18u64) as I64
+		var y: I32 = 0i32
+		for y < h {
+			var x: I32 = 0i32
+			for x < w {
+				if (rng.NextU64() % 100u64) as I64 < density {
+					map.SetBlocked(x, y, true)
+				}
+				x += 1i32
+			}
+			y += 1i32
+		}
+		let start = GridPos.New(rng.NextI32(w), rng.NextI32(h))
+		let goal = GridPos.New(rng.NextI32(w), rng.NextI32(h))
+		map.SetBlocked(start.x, start.y, false)
+		map.SetBlocked(goal.x, goal.y, false)
+
+		let allowCut = m >= 120
+		let opts = PathOptions{
+			allowDiagonal: true
+			allowCornerCutting: allowCut
+			maxNodesExpanded: 1000000
+		}
+
+		let dRes = FindDijkstra(map, start, goal, opts, var ws)
+		let dCost = ws.LastCost()
+		let aRes = FindAStar(map, start, goal, opts, var ws)
+		let aCost = ws.LastCost()
+		let jRes = FindJps(map, start, goal, opts, var ws)
+		let jCost = ws.LastCost()
+
+		match dRes {
+			.Some(dp) => {
+				foundCount += 1
+				let dPathCost = PathCost(map, dp)
+				t.Assert(ValidatePath(map, dp, opts), "dijkstra path invalid on map " + m.ToString())
+				t.Assert(math.Abs(dPathCost - dCost) < 1.0e-9, "dijkstra cost mismatch")
+				match aRes {
+					.Some(ap) => {
+						let aPathCost = PathCost(map, ap)
+						t.Assert(ValidatePath(map, ap, opts), "astar path invalid on map " + m.ToString())
+						t.Assert(math.Abs(aPathCost - dPathCost) < 1.0e-9, "astar vs dijkstra cost mismatch on map " + m.ToString())
+						t.Assert(math.Abs(aCost - dCost) < 1.0e-9, "astar ws cost mismatch on map " + m.ToString())
+					}
+					.None => t.Fail("astar missed reachable path on map " + m.ToString())
+				}
+				match jRes {
+					.Some(jp) => {
+						let jPathCost = PathCost(map, jp)
+						t.Assert(ValidatePath(map, jp, opts), "jps path invalid on map " + m.ToString())
+						t.Assert(math.Abs(jPathCost - dPathCost) < 1.0e-9, "jps vs dijkstra cost mismatch on map " + m.ToString())
+						t.Assert(math.Abs(jCost - dCost) < 1.0e-9, "jps ws cost mismatch on map " + m.ToString())
+					}
+					.None => t.Fail("jps missed reachable path on map " + m.ToString())
+				}
+			}
+			.None => {
+				match aRes {
+					.Some(_) => t.Fail("astar found path when dijkstra did not on map " + m.ToString())
+					.None => {}
+				}
+				match jRes {
+					.Some(_) => t.Fail("jps found path when dijkstra did not on map " + m.ToString())
+					.None => {}
+				}
+			}
+		}
+		m += 1
+	}
+	t.Assert(foundCount > 50, "expected substantial reachable random maps")
+}
+
+@Test
+fun TestWeightedAnd4DirDifferential(t: ^testing.Test) {
+	var rng = TestRng.New(0xD00DFACE12345678u64)
+	var ws = PathWorkspace.WithCapacity(32i32, 32i32)
+
+	var m: I64 = 0
+	for m < 40 {
+		var map = MustNewGrid(t, 28i32, 28i32)
+		var y: I32 = 0i32
+		for y < 28i32 {
+			var x: I32 = 0i32
+			for x < 28i32 {
+				let r = (rng.NextU64() % 100u64) as I64
+				if r < 18 {
+					map.SetBlocked(x, y, true)
+				} else if r < 55 {
+					let cost = if m < 10 && r < 25 { 0.5 } else { 1.0 + (r % 5) as F64 }
+					map.SetCost(x, y, cost)
+				}
+				x += 1i32
+			}
+			y += 1i32
+		}
+		let start = GridPos.New(rng.NextI32(28i32), rng.NextI32(28i32))
+		let goal = GridPos.New(rng.NextI32(28i32), rng.NextI32(28i32))
+		map.SetBlocked(start.x, start.y, false)
+		map.SetBlocked(goal.x, goal.y, false)
+
+		let opts = PathOptions{
+			allowDiagonal: m % 2 == 0
+			allowCornerCutting: false
+			maxNodesExpanded: 500000
+		}
+
+		let dRes = FindDijkstra(map, start, goal, opts, var ws)
+		let dCost = ws.LastCost()
+		let aRes = FindAStar(map, start, goal, opts, var ws)
+		let jRes = FindJps(map, start, goal, opts, var ws)
+		let jCost = ws.LastCost()
+
+		match dRes {
+			.Some(dp) => {
+				t.Assert(ValidatePath(map, dp, opts), "weighted dijkstra invalid")
+				match aRes {
+					.Some(ap) => {
+						t.Assert(ValidatePath(map, ap, opts), "weighted astar invalid")
+						t.Assert(math.Abs(PathCost(map, ap) - dCost) < 1.0e-9, "weighted astar vs dijkstra")
+					}
+					.None => t.Fail("weighted astar missed path")
+				}
+				match jRes {
+					.Some(jp) => {
+						t.Assert(ValidatePath(map, jp, opts), "weighted jps fallback invalid")
+						t.Assert(math.Abs(jCost - dCost) < 1.0e-9, "weighted jps fallback vs dijkstra")
+					}
+					.None => t.Fail("weighted jps fallback missed path")
+				}
+			}
+			.None => {
+				match aRes {
+					.Some(_) => t.Fail("weighted astar unexpected path")
+					.None => {}
+				}
+				match jRes {
+					.Some(_) => t.Fail("weighted jps unexpected path")
+					.None => {}
+				}
+			}
+		}
+		m += 1
+	}
+}
+
+@Test
+fun TestFlowFieldMatchesDijkstraAndWeightedCosts(t: ^testing.Test) {
+	var map = MustNewGrid(t, 24i32, 24i32)
+	map.SetBlockedRect(10i32, 0i32, 10i32, 16i32, true)
+	map.SetBlockedRect(16i32, 8i32, 16i32, 23i32, true)
+	// Mud band making detour cheaper.
+	map.SetCost(10i32, 17i32, 10.0)
+	map.SetCost(10i32, 18i32, 10.0)
+	// Isolated island.
+	map.SetBlockedRect(2i32, 2i32, 4i32, 2i32, true)
+	map.SetBlockedRect(2i32, 4i32, 4i32, 4i32, true)
+	map.SetBlocked(2i32, 3i32, true)
+	map.SetBlocked(4i32, 3i32, true)
+
+	let goal = GridPos.New(20i32, 20i32)
+	let opts = PathOptions.Default()
+	let field = BuildFlowField(map, goal, opts)
+	var ws = PathWorkspace.WithCapacity(24i32, 24i32)
+
+	t.Assert(math.Abs(field.DistanceAt(goal.x, goal.y)) < 1.0e-12, "goal distance is 0")
+	t.Assert(!field.IsReachable(3i32, 3i32), "island unreachable")
+	t.Assert(math.IsInf(field.DistanceAt(3i32, 3i32)), "island distance +Inf")
+	let islandDir = field.DirectionAt(3i32, 3i32)
+	t.Equal(islandDir.x as I64, 0, "island dirX 0")
+	t.Equal(islandDir.y as I64, 0, "island dirY 0")
+
+	let starts: List[GridPos] = [GridPos.New(0i32, 0i32), GridPos.New(8i32, 18i32), GridPos.New(13i32, 12i32), GridPos.New(19i32, 1i32)]
+	var i: I64 = 0
+	for i < starts.Len() {
+		let s = starts[i]
+		let traced = field.TracePath(s, 500)
+		t.Assert(traced.Len() > 0 && traced[traced.Len() - 1].Equals(goal), "flow field reaches goal")
+		t.Assert(ValidatePath(map, traced, opts), "flow field traced path valid")
+		match FindDijkstra(map, s, goal, opts, var ws) {
+			.Some(_) => {
+				let dCost = ws.LastCost()
+				t.Assert(math.Abs(field.DistanceAt(s.x, s.y) - dCost) < 1.0e-9, "flow field distance matches Dijkstra")
+				t.Assert(math.Abs(PathCost(map, traced) - dCost) < 1.0e-9, "flow field traced cost matches Dijkstra")
+			}
+			.None => t.Fail("expected reachable start")
+		}
+		i += 1
+	}
+
+	// Blocked goal produces completely unreachable field.
+	map.SetBlocked(20i32, 20i32, true)
+	let blockedField = BuildFlowField(map, goal, opts)
+	t.Assert(!blockedField.IsReachable(0i32, 0i32), "blocked goal unreachable")
+}
+
+@Test
+fun TestSmoothPathInvariants(t: ^testing.Test) {
+	var map = MustNewGrid(t, 32i32, 32i32)
+	map.SetBlockedRect(10i32, 0i32, 10i32, 20i32, true)
+	map.SetBlockedRect(20i32, 12i32, 20i32, 31i32, true)
+	var ws = PathWorkspace.WithCapacity(32i32, 32i32)
+	let opts = PathOptions.Default()
+
+	// Empty and tiny paths.
+	let empty: List[GridPos] = []
+	t.Equal(SmoothPath(map, empty).Len(), 0, "empty smooth path")
+	let one: List[GridPos] = [GridPos.New(2i32, 2i32)]
+	t.Equal(SmoothPath(map, one).Len(), 1, "single-point smooth path")
+	let two: List[GridPos] = [GridPos.New(2i32, 2i32), GridPos.New(3i32, 3i32)]
+	t.Equal(SmoothPath(map, two).Len(), 2, "two-point smooth path")
+
+	let start = GridPos.New(2i32, 2i32)
+	let goal = GridPos.New(29i32, 29i32)
+	match FindAStar(map, start, goal, opts, var ws) {
+		.Some(raw) => {
+			let smooth = SmoothPath(map, raw)
+			t.Assert(smooth.Len() >= 2 && smooth.Len() < raw.Len(), "smooth reduces waypoint count")
+			t.Assert(smooth[0].Equals(start), "smooth keeps start")
+			t.Assert(smooth[smooth.Len() - 1].Equals(goal), "smooth keeps goal")
+			var i: I64 = 1
+			for i < smooth.Len() {
+				t.Assert(HasLineOfSight(map, smooth[i - 1], smooth[i], false), "consecutive smoothed segment has LOS")
+				i += 1
+			}
+		}
+		.None => t.Fail("expected valid path to smooth")
+	}
+}
+
+@Test
+fun TestMaze256StressAndJpsEfficiency(t: ^testing.Test) {
+	let map = BuildMaze256(t)
+	var ws = PathWorkspace.WithCapacity(256i32, 256i32)
+	let opts = PathOptions.Default()
+	let start = GridPos.New(2i32, 2i32)
+	let goal = GridPos.New(253i32, 253i32)
+
+	let dPath = match FindDijkstra(map, start, goal, opts, var ws) {
+		.Some(p) => p
+		.None => {
+			t.Fail("dijkstra failed on 256x256 maze")
+			return
+		}
+	}
+	let dCost = ws.LastCost()
+	let dExpanded = ws.LastExpanded()
+
+	let aPath = match FindAStar(map, start, goal, opts, var ws) {
+		.Some(p) => p
+		.None => {
+			t.Fail("astar failed on 256x256 maze")
+			return
+		}
+	}
+	let aCost = ws.LastCost()
+	let aExpanded = ws.LastExpanded()
+
+	let jPath = match FindJps(map, start, goal, opts, var ws) {
+		.Some(p) => p
+		.None => {
+			t.Fail("jps failed on 256x256 maze")
+			return
+		}
+	}
+	let jCost = ws.LastCost()
+	let jExpanded = ws.LastExpanded()
+
+	t.Assert(ValidatePath(map, dPath, opts), "256 maze dijkstra valid")
+	t.Assert(ValidatePath(map, aPath, opts), "256 maze astar valid")
+	t.Assert(ValidatePath(map, jPath, opts), "256 maze jps valid")
+	t.Assert(math.Abs(aCost - dCost) < 1.0e-9, "256 maze astar cost == dijkstra cost")
+	t.Assert(math.Abs(jCost - dCost) < 1.0e-9, "256 maze jps cost == dijkstra cost")
+	t.Assert(jExpanded < aExpanded && aExpanded <= dExpanded, "expected JPS < A* <= Dijkstra expansions")
+
+	// FlowField check on 256x256 maze corner.
+	let smooth = SmoothPath(map, aPath)
+	t.Assert(smooth.Len() >= 2 && smooth.Len() < aPath.Len(), "256 maze smooth reduced waypoints")
+}

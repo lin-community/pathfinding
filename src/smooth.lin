@@ -1,0 +1,124 @@
+//! Supercover line-of-sight checks and O(N) greedy path smoothing.
+
+import core.math
+
+/// Returns `true` when an unobstructed straight grid ray exists between `a` and `b`.
+///
+/// Uses integer supercover Bresenham stepping. When `allowCornerCutting` is `false`,
+/// diagonal transitions and exact grid-vertex crossings require both flanking cardinal
+/// cells to be walkable.
+pub fun HasLineOfSight(map: GridMap, a: GridPos, b: GridPos, allowCornerCutting: Bool) -> Bool {
+	if map.IsBlocked(a.x, a.y) || map.IsBlocked(b.x, b.y) { return false }
+	if a.Equals(b) { return true }
+
+	let blocked = map.blocked
+	let w64 = map.width as I64
+	var x = a.x
+	var y = a.y
+	let x1 = b.x
+	let y1 = b.y
+	let dx = math.AbsI64(x1 as I64 - x as I64)
+	let dy = math.AbsI64(y1 as I64 - y as I64)
+	let sx: I32 = if x < x1 { 1i32 } else { -1i32 }
+	let sy: I32 = if y < y1 { 1i32 } else { -1i32 }
+	let sx64 = sx as I64
+	let stepY = sy as I64 * w64
+	var idx = y as I64 * w64 + x as I64
+	var err = dx - dy
+
+	for x != x1 || y != y1 {
+		let e2 = err * 2
+		let stepX = e2 > -dy
+		let stepYFlag = e2 < dx
+		if stepX && stepYFlag {
+			// Both endpoints are in-bounds, so `(x+sx, y)` and `(x, y+sy)` are guaranteed in-bounds.
+			if !allowCornerCutting {
+				if blocked[idx + sx64] != 0u8 || blocked[idx + stepY] != 0u8 { return false }
+			}
+			err = err - dy + dx
+			x += sx
+			y += sy
+			idx = idx + sx64 + stepY
+		} else if stepX {
+			err -= dy
+			x += sx
+			idx += sx64
+		} else {
+			err += dx
+			y += sy
+			idx += stepY
+		}
+		if blocked[idx] != 0u8 { return false }
+	}
+	true
+}
+
+/// Simplifies a grid path by removing intermediate waypoints with clear line-of-sight
+/// (defaults to `allowCornerCutting = false`).
+pub fun SmoothPath(map: GridMap, path: List[GridPos]) -> List[GridPos] {
+	SmoothPathWithOptions(map, path, PathOptions.Default())
+}
+
+/// Simplifies a grid path using `opts.allowCornerCutting` for line-of-sight checks.
+///
+/// Uses exponential + binary galloping to skip long straight spans efficiently.
+/// Always preserves `path[0]` and `path[path.Len() - 1]`.
+pub fun SmoothPathWithOptions(map: GridMap, path: List[GridPos], opts: PathOptions) -> List[GridPos] {
+	let n = path.Len()
+	var out: List[GridPos] = []
+	if n == 0 { return out }
+	if n <= 2 {
+		var i: I64 = 0
+		for i < n {
+			out.Push(path[i])
+			i += 1
+		}
+		return out
+	}
+
+	let allowCut = opts.allowCornerCutting
+	var anchor: I64 = 0
+	out.Push(path[0])
+	for anchor < n - 1 {
+		let anchorPos = path[anchor]
+		var lo = anchor + 1
+		var step: I64 = 1
+		var hi = anchor + 2
+		var reachedEnd = false
+		for hi < n {
+			if HasLineOfSight(map, anchorPos, path[hi], allowCut) {
+				lo = hi
+				if hi == n - 1 {
+					reachedEnd = true
+					break
+				}
+				step = step * 2
+				hi = anchor + 1 + step
+			} else {
+				break
+			}
+		}
+		if reachedEnd {
+			out.Push(path[n - 1])
+			break
+		}
+		if hi >= n {
+			if HasLineOfSight(map, anchorPos, path[n - 1], allowCut) {
+				out.Push(path[n - 1])
+				break
+			}
+			hi = n - 1
+		}
+		for lo + 1 < hi {
+			let mid = lo + (hi - lo) / 2
+			if HasLineOfSight(map, anchorPos, path[mid], allowCut) {
+				lo = mid
+			} else {
+				hi = mid
+			}
+		}
+		out.Push(path[lo])
+		anchor = lo
+	}
+	out
+}

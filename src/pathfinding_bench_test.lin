@@ -1,0 +1,107 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun BenchMustGrid(w: I32, h: I32) -> GridMap {
+	match GridMap.New(w, h) {
+		.Ok(m) => m
+		.Err(_) => panic "bench grid allocation failed"
+	}
+}
+
+fun BenchBuildMaze(size: I32, variant: I32) -> GridMap {
+	var map = BenchMustGrid(size, size)
+	let spacing: I32 = 8i32 + variant % 2i32 * 4i32
+	var col = spacing
+	var flip = variant % 2i32 == 0i32
+	for col < size - 4i32 {
+		var y: I32 = 0i32
+		for y < size {
+			let gap = if flip { y >= 4i32 && y <= 14i32 } else { y >= size - 15i32 && y <= size - 5i32 }
+			if !gap {
+				map.SetBlocked(col, y, true)
+			}
+			y += 1i32
+		}
+		flip = !flip
+		col += spacing
+	}
+	map
+}
+
+@Bench
+fun BenchAStar256(b: ^testing.Bench) {
+	let mapA = BenchBuildMaze(256i32, 0i32)
+	let mapB = BenchBuildMaze(256i32, 1i32)
+	let start = GridPos.New(2i32, 2i32)
+	let goal = GridPos.New(253i32, 253i32)
+	let opts = PathOptions.Default()
+	let ws = box PathWorkspace.WithCapacity(256i32, 256i32)
+	let out = box List[GridPos].New()
+	let flip = box (0 as I64)
+	b.Iter(() => {
+		*flip = 1 - *flip
+		let map = if *flip == 0 { mapA } else { mapB }
+		let ok = FindAStarInto(map, start, goal, opts, var *ws, var *out)
+		b.Keep(if ok { (*out).Len() + (*ws).LastExpanded() } else { 0 })
+	})
+}
+
+@Bench
+fun BenchJps256(b: ^testing.Bench) {
+	let mapA = BenchBuildMaze(256i32, 0i32)
+	let mapB = BenchBuildMaze(256i32, 1i32)
+	let start = GridPos.New(2i32, 2i32)
+	let goal = GridPos.New(253i32, 253i32)
+	let opts = PathOptions.Default()
+	let ws = box PathWorkspace.WithCapacity(256i32, 256i32)
+	let out = box List[GridPos].New()
+	let flip = box (0 as I64)
+	b.Iter(() => {
+		*flip = 1 - *flip
+		let map = if *flip == 0 { mapA } else { mapB }
+		let ok = FindJpsInto(map, start, goal, opts, var *ws, var *out)
+		b.Keep(if ok { (*out).Len() + (*ws).LastExpanded() } else { 0 })
+	})
+}
+
+@Bench
+fun BenchFlowField128(b: ^testing.Bench) {
+	let mapA = BenchBuildMaze(128i32, 0i32)
+	let mapB = BenchBuildMaze(128i32, 1i32)
+	let goalA = GridPos.New(125i32, 125i32)
+	let goalB = GridPos.New(2i32, 125i32)
+	let opts = PathOptions.Default()
+	let ws = box PathWorkspace.WithCapacity(128i32, 128i32)
+	let field = box FlowField.New(128i32, 128i32, goalA)
+	let flip = box (0 as I64)
+	b.Iter(() => {
+		*flip = 1 - *flip
+		let map = if *flip == 0 { mapA } else { mapB }
+		let goal = if *flip == 0 { goalA } else { goalB }
+		BuildFlowFieldInto(map, goal, opts, var *ws, var *field)
+		b.Keep((*field).DistanceAt(2i32, 2i32))
+	})
+}
+
+@Bench
+fun BenchSmoothPath(b: ^testing.Bench) {
+	let map = BenchBuildMaze(256i32, 0i32)
+	let opts = PathOptions.Default()
+	var ws = PathWorkspace.WithCapacity(256i32, 256i32)
+	let rawA = match FindAStar(map, GridPos.New(2i32, 2i32), GridPos.New(253i32, 253i32), opts, var ws) {
+		.Some(p) => p
+		.None => panic "bench smooth setup A failed"
+	}
+	let rawB = match FindAStar(map, GridPos.New(253i32, 253i32), GridPos.New(2i32, 2i32), opts, var ws) {
+		.Some(p) => p
+		.None => panic "bench smooth setup B failed"
+	}
+	let flip = box (0 as I64)
+	b.Iter(() => {
+		*flip = 1 - *flip
+		let raw = if *flip == 0 { rawA } else { rawB }
+		let smoothed = SmoothPath(map, raw)
+		b.Keep(smoothed.Len())
+	})
+}

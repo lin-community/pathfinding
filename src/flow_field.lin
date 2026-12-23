@@ -1,0 +1,286 @@
+//! Dijkstra flow field (integration + vector direction grid) for many-to-one steering.
+
+import core.math
+
+/// Precomputed distance and next-step direction field toward a single goal cell.
+pub struct FlowField {
+	width: I32
+	height: I32
+	goal: GridPos
+	dist: List[F64]
+	dirX: List[I8]
+	dirY: List[I8]
+}
+
+def FlowField {
+	/// Creates an empty unreachable flow field sized for `width x height`.
+	pub fun New(width: I32, height: I32, goal: GridPos) -> FlowField {
+		let total = if width > 0 && height > 0 { width as I64 * height as I64 } else { 0 }
+		let inf = PosInf()
+		let dist = List[F64].WithCapacity(total)
+		let dirX = List[I8].WithCapacity(total)
+		let dirY = List[I8].WithCapacity(total)
+		var i: I64 = 0
+		for i < total {
+			dist.Push(inf)
+			dirX.Push(0i8)
+			dirY.Push(0i8)
+			i += 1
+		}
+		FlowField{
+			width: width
+			height: height
+			goal: goal
+			dist: dist
+			dirX: dirX
+			dirY: dirY
+		}
+	}
+
+	/// Field width in cells.
+	@NoGC
+	@Inline
+	pub fun Width(self) -> I32 {
+		self.width
+	}
+
+	/// Field height in cells.
+	@NoGC
+	@Inline
+	pub fun Height(self) -> I32 {
+		self.height
+	}
+
+	/// Target goal cell for this flow field.
+	@NoGC
+	@Inline
+	pub fun Goal(self) -> GridPos {
+		self.goal
+	}
+
+	/// Minimum cost from `(x, y)` to the goal (`+Inf` when unreachable or out of bounds).
+	@NoGC
+	@Inline
+	pub fun DistanceAt(self, x: I32, y: I32) -> F64 {
+		if x < 0 || y < 0 || x >= self.width || y >= self.height { return PosInf() }
+		self.dist[y as I64 * self.width as I64 + x as I64]
+	}
+
+	/// Unit step direction `(dx, dy)` in `{-1, 0, 1}` moving from `(x, y)` toward the goal.
+	/// Returns `(0, 0)` at the goal, out-of-bounds, or unreachable cells.
+	@NoGC
+	@Inline
+	pub fun DirectionAt(self, x: I32, y: I32) -> GridPos {
+		if x < 0 || y < 0 || x >= self.width || y >= self.height {
+			return GridPos{ x: 0i32; y: 0i32 }
+		}
+		let idx = y as I64 * self.width as I64 + x as I64
+		GridPos{ x: self.dirX[idx] as I32; y: self.dirY[idx] as I32 }
+	}
+
+	/// Returns `true` when `(x, y)` has a finite path to the goal.
+	@NoGC
+	@Inline
+	pub fun IsReachable(self, x: I32, y: I32) -> Bool {
+		math.IsFinite(self.DistanceAt(x, y))
+	}
+
+	/// Follows the direction field from `start` toward `goal`, stopping on arrival,
+	/// unreachable cell, or `maxSteps`.
+	pub fun TracePath(self, start: GridPos, maxSteps: I64) -> List[GridPos] {
+		var path: List[GridPos] = []
+		if !self.IsReachable(start.x, start.y) { return path }
+		var cur = start
+		path.Push(cur)
+		var steps: I64 = 0
+		for !cur.Equals(self.goal) && steps < maxSteps {
+			let d = self.DirectionAt(cur.x, cur.y)
+			if d.x == 0 && d.y == 0 { break }
+			cur = GridPos{ x: cur.x + d.x; y: cur.y + d.y }
+			path.Push(cur)
+			steps += 1
+		}
+		path
+	}
+}
+
+/// Builds a complete Dijkstra flow field pointing every reachable cell toward `goal`.
+pub fun BuildFlowField(map: GridMap, goal: GridPos, opts: PathOptions) -> FlowField {
+	var field = FlowField.New(map.Width(), map.Height(), goal)
+	var ws = PathWorkspace.WithCapacity(map.Width(), map.Height())
+	BuildFlowFieldInto(map, goal, opts, var ws, var field)
+	field
+}
+
+/// Rebuilds `field` in place reusing `ws` buffers.
+pub fun BuildFlowFieldInto(map: GridMap, goal: GridPos, opts: PathOptions, var ws: PathWorkspace, var field: FlowField) {
+	let w = map.Width()
+	let h = map.Height()
+	let w64 = w as I64
+	let total = w64 * h as I64
+	let inf = PosInf()
+
+	if field.dist.Len() != total {
+		field = FlowField.New(w, h, goal)
+	} else {
+		field.width = w
+		field.height = h
+		field.goal = goal
+		var i: I64 = 0
+		for i < total {
+			field.dist[i] = inf
+			field.dirX[i] = 0i8
+			field.dirY[i] = 0i8
+			i += 1
+		}
+	}
+
+	if map.IsBlocked(goal.x, goal.y) {
+		ws.lastExpanded = 0
+		ws.lastCost = 0.0
+		ws.lastLimitExceeded = false
+		return
+	}
+
+	let gen = ws.BeginSearch(total)
+	let goalIdx = goal.y as I64 * w64 + goal.x as I64
+	let allowDiag = opts.allowDiagonal
+	let allowCut = opts.allowCornerCutting
+	let limit = if opts.maxNodesExpanded > 0 { opts.maxNodesExpanded } else { 0 }
+	let sqrt2 = math.SQRT2
+	let blocked = map.blocked
+	let costs = map.costs
+	let dist = field.dist
+	let dirX = field.dirX
+	let dirY = field.dirY
+	let closedGen = ws.closedGen
+	let seenGen = ws.seenGen
+	let gScore = ws.gScore
+
+	dist[goalIdx] = 0.0
+	gScore[goalIdx] = 0.0
+	seenGen[goalIdx] = gen
+	ws.HeapPush(goalIdx as I32, 0.0, 0.0)
+
+	var expanded: I64 = 0
+	for !ws.HeapEmpty() {
+		let curI32 = ws.HeapPop()
+		let cur = curI32 as I64
+		if closedGen[cur] == gen { continue }
+		if expanded >= limit {
+			ws.lastExpanded = expanded
+			ws.lastLimitExceeded = true
+			return
+		}
+		closedGen[cur] = gen
+		expanded += 1
+
+		let cx = (cur % w64) as I32
+		let cy = (cur / w64) as I32
+		let curDist = dist[cur]
+		// Forward agent step enters `cur`, so its cost uses `map.costs[cur]`.
+		let enterCost = costs[cur]
+		let diagCost = curDist + sqrt2 * enterCost
+		let cardCost = curDist + enterCost
+		let hasE = cx + 1i32 < w
+		let hasW = cx > 0i32
+		let hasS = cy + 1i32 < h
+		let hasN = cy > 0i32
+		let openE = hasE && blocked[cur + 1] == 0u8
+		let openW = hasW && blocked[cur - 1] == 0u8
+		let openS = hasS && blocked[cur + w64] == 0u8
+		let openN = hasN && blocked[cur - w64] == 0u8
+
+		if openE {
+			let pIdx = cur + 1
+			if closedGen[pIdx] != gen && cardCost < dist[pIdx] {
+				dist[pIdx] = cardCost
+				dirX[pIdx] = -1i8
+				dirY[pIdx] = 0i8
+				seenGen[pIdx] = gen
+				gScore[pIdx] = cardCost
+				ws.HeapPush(pIdx as I32, cardCost, cardCost)
+			}
+		}
+		if openW {
+			let pIdx = cur - 1
+			if closedGen[pIdx] != gen && cardCost < dist[pIdx] {
+				dist[pIdx] = cardCost
+				dirX[pIdx] = 1i8
+				dirY[pIdx] = 0i8
+				seenGen[pIdx] = gen
+				gScore[pIdx] = cardCost
+				ws.HeapPush(pIdx as I32, cardCost, cardCost)
+			}
+		}
+		if openS {
+			let pIdx = cur + w64
+			if closedGen[pIdx] != gen && cardCost < dist[pIdx] {
+				dist[pIdx] = cardCost
+				dirX[pIdx] = 0i8
+				dirY[pIdx] = -1i8
+				seenGen[pIdx] = gen
+				gScore[pIdx] = cardCost
+				ws.HeapPush(pIdx as I32, cardCost, cardCost)
+			}
+		}
+		if openN {
+			let pIdx = cur - w64
+			if closedGen[pIdx] != gen && cardCost < dist[pIdx] {
+				dist[pIdx] = cardCost
+				dirX[pIdx] = 0i8
+				dirY[pIdx] = 1i8
+				seenGen[pIdx] = gen
+				gScore[pIdx] = cardCost
+				ws.HeapPush(pIdx as I32, cardCost, cardCost)
+			}
+		}
+		if allowDiag {
+			if hasE && hasS && (allowCut || openE && openS) {
+				let pIdx = cur + w64 + 1
+				if blocked[pIdx] == 0u8 && closedGen[pIdx] != gen && diagCost < dist[pIdx] {
+					dist[pIdx] = diagCost
+					dirX[pIdx] = -1i8
+					dirY[pIdx] = -1i8
+					seenGen[pIdx] = gen
+					gScore[pIdx] = diagCost
+					ws.HeapPush(pIdx as I32, diagCost, diagCost)
+				}
+			}
+			if hasE && hasN && (allowCut || openE && openN) {
+				let pIdx = cur - w64 + 1
+				if blocked[pIdx] == 0u8 && closedGen[pIdx] != gen && diagCost < dist[pIdx] {
+					dist[pIdx] = diagCost
+					dirX[pIdx] = -1i8
+					dirY[pIdx] = 1i8
+					seenGen[pIdx] = gen
+					gScore[pIdx] = diagCost
+					ws.HeapPush(pIdx as I32, diagCost, diagCost)
+				}
+			}
+			if hasW && hasS && (allowCut || openW && openS) {
+				let pIdx = cur + w64 - 1
+				if blocked[pIdx] == 0u8 && closedGen[pIdx] != gen && diagCost < dist[pIdx] {
+					dist[pIdx] = diagCost
+					dirX[pIdx] = 1i8
+					dirY[pIdx] = -1i8
+					seenGen[pIdx] = gen
+					gScore[pIdx] = diagCost
+					ws.HeapPush(pIdx as I32, diagCost, diagCost)
+				}
+			}
+			if hasW && hasN && (allowCut || openW && openN) {
+				let pIdx = cur - w64 - 1
+				if blocked[pIdx] == 0u8 && closedGen[pIdx] != gen && diagCost < dist[pIdx] {
+					dist[pIdx] = diagCost
+					dirX[pIdx] = 1i8
+					dirY[pIdx] = 1i8
+					seenGen[pIdx] = gen
+					gScore[pIdx] = diagCost
+					ws.HeapPush(pIdx as I32, diagCost, diagCost)
+				}
+			}
+		}
+	}
+	ws.lastExpanded = expanded
+}
