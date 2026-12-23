@@ -1,8 +1,8 @@
 [package]
 name = "pathfinding"
-version = "0.1.0"
+version = "0.1.1"
 entry = "src"
-lin = ">=0.20.0"
+lin = ">=0.21.0"
 description = "Pure-Lin zero-dependency 2D grid pathfinding: Dijkstra, A*, Jump Point Search (JPS), Flow Field, and line-of-sight path smoothing with reusable workspaces."
 description_zh = "纯 Lin 零依赖二维网格寻路库：提供 Dijkstra、A*、跳点搜索（JPS）、流场（Flow Field）、视线路径平滑与可复用零分配工作区。"
 license = "Apache-2.0"
