@@ -1,0 +1,85 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src`
+A* and Dijkstra shortest-path search reusing `PathWorkspace`.
+- `pub fun FindAStar(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, var ws: PathWorkspace) -> Option[List[GridPos]]` — Finds a shortest path using A* with an admissible octile/Manhattan heuristic scaled by `map.MinCost()`.
+- `pub fun FindAStarInto(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, var ws: PathWorkspace, var out: List[GridPos]) -> Bool` — Zero-overhead variant of `FindAStar` writing the resulting path into caller-owned `out`.
+- `pub fun FindDijkstra(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, var ws: PathWorkspace) -> Option[List[GridPos]]` — Finds a shortest path using Dijkstra's algorithm (`h = 0`).
+- `pub fun FindDijkstraInto(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, var ws: PathWorkspace, var out: List[GridPos]) -> Bool` — Zero-overhead variant of `FindDijkstra` writing the resulting path into caller-owned `out`.
+- `pub enum PathErrorKind { InvalidGrid OutOfBounds LimitExceeded }` — Classification of pathfinding error conditions.
+- `pub fun PathErrorKind.ToString(self) -> String` — Returns the canonical machine-friendly name of this error kind.
+- `pub struct PathError { pub kind: PathErrorKind pub message: String }` — Structured error returned by fallible pathfinding operations.
+- `pub fun PathError.New(kind: PathErrorKind, message: String) -> PathError` — Creates a new `PathError`.
+- `pub fun PathError.ToString(self) -> String` — Formats the error as `"pathfinding: <Kind>: <message>"`.
+- `pub struct GridPos { pub x: I32 pub y: I32 }` — Integer 2D grid coordinate.
+- `pub fun GridPos.New(x: I32, y: I32) -> GridPos` — Creates a new `GridPos`.
+- `pub fun GridPos.Equals(self, other: GridPos) -> Bool` — Returns `true` when both coordinates match.
+- `pub fun GridPos.ToString(self) -> String` — Formats the coordinate as `"(x, y)"`.
+- `pub struct PathOptions { pub allowDiagonal: Bool pub allowCornerCutting: Bool pub maxNodesExpanded: I64 }` — Search configuration shared across A*, JPS, Dijkstra, Flow Field, and smoothing.
+- `pub fun PathOptions.Default() -> PathOptions` — Returns default 8-direction options without corner cutting.
+- `pub struct PathWorkspace { /* private fields */ }` — Reusable pre-allocated scratch buffers eliminating heap allocation on repeated searches.
+- `pub fun PathWorkspace.New() -> PathWorkspace` — Creates an empty workspace that grows lazily on first use.
+- `pub fun PathWorkspace.WithCapacity(width: I32, height: I32) -> PathWorkspace` — Creates a workspace pre-allocated for a `width x height` grid.
+- `pub fun PathWorkspace.EnsureCapacity(var self, cellCount: I64)` — Ensures internal arrays hold at least `cellCount` entries.
+- `pub fun PathWorkspace.BeginSearch(var self, cellCount: I64) -> U32` — Resets per-search state using O(1) generation stamping (wraps cleanly at `U32::MAX`).
+- `pub fun PathWorkspace.LastExpanded(self) -> I64` — Returns the number of nodes expanded in the most recent search.
+- `pub fun PathWorkspace.LastCost(self) -> F64` — Returns the exact total cost of the path found by the most recent search (`0.0` if none).
+- `pub fun PathWorkspace.LastLimitExceeded(self) -> Bool` — Returns `true` if the most recent search stopped early due to `maxNodesExpanded`.
+- `pub fun PathWorkspace.HeapPush(var self, idx: I32, f: F64, g: F64)` — Pushes `(idx, f, g)` onto the binary min-heap, tie-breaking equal `f` by larger `g`.
+- `pub fun PathWorkspace.HeapPop(var self) -> I32` — Pops the minimum-priority node index, returning `-1` when the heap is empty.
+- `pub fun PathWorkspace.HeapEmpty(self) -> Bool` — Returns `true` when the priority queue has no remaining entries.
+- `pub fun PosInf() -> F64` — Returns IEEE-754 positive infinity without division by zero.
+- `pub fun ReversePositions(var list: List[GridPos])` — Reverses `list` in place.
+- `pub struct FlowField { /* private fields */ }` — Precomputed distance and next-step direction field toward a single goal cell.
+- `pub fun FlowField.New(width: I32, height: I32, goal: GridPos) -> FlowField` — Creates an empty unreachable flow field sized for `width x height`.
+- `pub fun FlowField.Width(self) -> I32` — Field width in cells.
+- `pub fun FlowField.Height(self) -> I32` — Field height in cells.
+- `pub fun FlowField.Goal(self) -> GridPos` — Target goal cell for this flow field.
+- `pub fun FlowField.DistanceAt(self, x: I32, y: I32) -> F64` — Minimum cost from `(x, y)` to the goal (`+Inf` when unreachable or out of bounds).
+- `pub fun FlowField.DirectionAt(self, x: I32, y: I32) -> GridPos` — Unit step direction `(dx, dy)` in `{-1, 0, 1}` moving from `(x, y)` toward the goal.
+- `pub fun FlowField.IsReachable(self, x: I32, y: I32) -> Bool` — Returns `true` when `(x, y)` has a finite path to the goal.
+- `pub fun FlowField.TracePath(self, start: GridPos, maxSteps: I64) -> List[GridPos]` — Follows the direction field from `start` toward `goal`, stopping on arrival,
+- `pub fun BuildFlowField(map: GridMap, goal: GridPos, opts: PathOptions) -> FlowField` — Builds a complete Dijkstra flow field pointing every reachable cell toward `goal`.
+- `pub fun BuildFlowFieldInto(map: GridMap, goal: GridPos, opts: PathOptions, var ws: PathWorkspace, var field: FlowField)` — Rebuilds `field` in place reusing `ws` buffers.
+- `pub const MAX_GRID_CELLS: I64` — Maximum allowed cell count in a single `GridMap` (4096 x 4096).
+- `pub struct GridMap { /* private fields */ }` — Flat 2D grid storing obstacle flags (`0` walkable, `1` blocked) and tile traversal costs.
+- `pub fun GridMap.New(width: I32, height: I32) -> Result[GridMap,PathError]` — Creates a walkable `width x height` grid with unit traversal cost (`1.0`).
+- `pub fun GridMap.Width(self) -> I32` — Grid width in cells.
+- `pub fun GridMap.Height(self) -> I32` — Grid height in cells.
+- `pub fun GridMap.CellCount(self) -> I64` — Total cell count (`width * height`).
+- `pub fun GridMap.InBounds(self, x: I32, y: I32) -> Bool` — Returns `true` when `(x, y)` lies inside `[0, width) x [0, height)`.
+- `pub fun GridMap.Index(self, x: I32, y: I32) -> I64` — Converts an in-bounds `(x, y)` coordinate to its flat row-major index.
+- `pub fun GridMap.PosOf(self, idx: I64) -> GridPos` — Converts a flat index back to `GridPos`.
+- `pub fun GridMap.IsBlocked(self, x: I32, y: I32) -> Bool` — Returns `true` when `(x, y)` is blocked or out of bounds.
+- `pub fun GridMap.SetBlocked(var self, x: I32, y: I32, blocked: Bool)` — Sets obstacle state for `(x, y)`. Out-of-bounds coordinates are safely ignored.
+- `pub fun GridMap.TrySetBlocked(var self, x: I32, y: I32, blocked: Bool) -> Result[Unit,PathError]` — Checked variant of `SetBlocked` returning `.OutOfBounds` on invalid coordinates.
+- `pub fun GridMap.SetBlockedRect(var self, x0: I32, y0: I32, x1: I32, y1: I32, blocked: Bool)` — Marks the inclusive rectangle `[x0..x1] x [y0..y1]` as blocked or walkable.
+- `pub fun GridMap.SetCost(var self, x: I32, y: I32, cost: F64)` — Sets traversal cost multiplier for `(x, y)` (must be finite and `> 0.0`).
+- `pub fun GridMap.TrySetCost(var self, x: I32, y: I32, cost: F64) -> Result[Unit,PathError]` — Checked variant of `SetCost` returning `.OutOfBounds` or `.InvalidGrid`.
+- `pub fun GridMap.CostAt(self, x: I32, y: I32) -> F64` — Returns the traversal cost multiplier at `(x, y)` (`+Inf` when out of bounds).
+- `pub fun GridMap.IsUniform(self) -> Bool` — Returns `true` when every tile has unit cost (`1.0`).
+- `pub fun GridMap.MinCost(self) -> F64` — Returns the minimum tile cost across the entire grid (used to keep heuristics admissible).
+- `pub fun GridMap.CanStep(self, x: I32, y: I32, dx: I32, dy: I32, allowCornerCutting: Bool) -> Bool` — Returns `true` when moving one step from `(x, y)` by `(dx, dy)` is legal.
+- `pub fun OctileDistance(a: GridPos, b: GridPos) -> F64` — Admissible octile distance heuristic between `a` and `b`.
+- `pub fun ManhattanDistance(a: GridPos, b: GridPos) -> F64` — Admissible Manhattan distance heuristic for 4-directional movement.
+- `pub fun PathCost(map: GridMap, path: List[GridPos]) -> F64` — Computes the exact traversal cost along a cell-by-cell path (or `+Inf` if invalid).
+- `pub fun ValidatePath(map: GridMap, path: List[GridPos], opts: PathOptions) -> Bool` — Verifies every consecutive pair in `path` is in-bounds, walkable, adjacent, and respects `opts`.
+- `pub fun FindJps(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, var ws: PathWorkspace) -> Option[List[GridPos]]` — Finds a shortest path using Jump Point Search on uniform 8-direction grids,
+- `pub fun FindJpsInto(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, var ws: PathWorkspace, var out: List[GridPos]) -> Bool` — Zero-overhead variant of `FindJps` writing the expanded cell-by-cell path into `out`.
+- `pub fun HasLineOfSight(map: GridMap, a: GridPos, b: GridPos, allowCornerCutting: Bool) -> Bool` — Returns `true` when an unobstructed straight grid ray exists between `a` and `b`.
+- `pub fun SmoothPath(map: GridMap, path: List[GridPos]) -> List[GridPos]` — Simplifies a grid path by removing intermediate waypoints with clear line-of-sight
+- `pub fun SmoothPathWithOptions(map: GridMap, path: List[GridPos], opts: PathOptions) -> List[GridPos]` — Simplifies a grid path using `opts.allowCornerCutting` for line-of-sight checks.
+
