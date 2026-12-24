@@ -528,3 +528,132 @@ fun TestMaze256StressAndJpsEfficiency(t: ^testing.Test) {
 	let smooth = SmoothPath(map, aPath)
 	t.Assert(smooth.Len() >= 2 && smooth.Len() < aPath.Len(), "256 maze smooth reduced waypoints")
 }
+
+@Test
+fun TestIndexedHeapDecreaseKeyAndFallback(t: ^testing.Test) {
+	var ws = PathWorkspace.New()
+	_ = ws.BeginSearch(16)
+
+	// Push 10 distinct nodes (0..9) with decreasing/varied priorities.
+	ws.HeapPush(0i32, 10.0, 1.0)
+	ws.HeapPush(1i32, 20.0, 1.0)
+	ws.HeapPush(2i32, 15.0, 1.0)
+	ws.HeapPush(3i32, 30.0, 1.0)
+	ws.HeapPush(4i32, 5.0, 2.0)
+	ws.HeapPush(5i32, 12.0, 1.0)
+	ws.HeapPush(6i32, 8.0, 1.0)
+	ws.HeapPush(7i32, 25.0, 1.0)
+	ws.HeapPush(8i32, 18.0, 1.0)
+	ws.HeapPush(9i32, 40.0, 1.0)
+
+	// Decrease-key updates in place (no duplicate pops allowed).
+	ws.HeapPush(9i32, 2.0, 1.0)
+	ws.HeapPush(9i32, 1.0, 1.0)
+	// Tie-break equal f=5.0 by larger g: node 3 (g=9.0) before node 4 (g=2.0).
+	ws.HeapPush(3i32, 5.0, 9.0)
+	// Increase-key rebalance check: push node 6 from 8.0 down to 50.0.
+	ws.HeapPush(6i32, 50.0, 1.0)
+
+	// Expected pop order:
+	// 9(1.0), 3(5.0,g=9), 4(5.0,g=2), 0(10.0), 5(12.0), 2(15.0), 8(18.0), 1(20.0), 7(25.0), 6(50.0)
+	let expected: Slice[I32] = [9i32, 3i32, 4i32, 0i32, 5i32, 2i32, 8i32, 1i32, 7i32, 6i32]
+	var popped: List[I32] = []
+	for !ws.HeapEmpty() {
+		popped.Push(ws.HeapPop())
+	}
+	t.Equal(popped.Len(), expected.Len(), "exact count with no duplicate pops")
+	var i: I64 = 0
+	for i < expected.Len() {
+		t.Equal(popped[i] as I64, expected[i] as I64, "pop order mismatch at " + i.ToString())
+		i += 1
+	}
+	t.Equal(ws.HeapPop() as I64, -1, "empty heap pop returns -1")
+
+	// Re-insert previously popped node works because heapPosGen[top] was cleared on pop.
+	ws.HeapPush(9i32, 3.0, 0.0)
+	t.Equal(ws.HeapPop() as I64, 9, "re-insert after pop works")
+	t.Assert(ws.HeapEmpty(), "heap empty after re-pop")
+
+	// Direct HeapPush without BeginSearch falls back safely on fresh workspace.
+	var fresh = PathWorkspace.New()
+	fresh.HeapPush(42i32, 7.0, 0.0)
+	fresh.HeapPush(7i32, 2.0, 0.0)
+	fresh.HeapPush(99i32, 5.0, 0.0)
+	t.Equal(fresh.HeapPop() as I64, 7, "fallback pop 1")
+	t.Equal(fresh.HeapPop() as I64, 99, "fallback pop 2")
+	t.Equal(fresh.HeapPop() as I64, 42, "fallback pop 3")
+	t.Assert(fresh.HeapEmpty(), "fallback heap empty")
+
+	// Direct HeapPush without BeginSearch also safe after WithCapacity (generation == 0).
+	var capped = PathWorkspace.WithCapacity(4i32, 4i32)
+	capped.HeapPush(1i32, 9.0, 0.0)
+	capped.HeapPush(2i32, 1.0, 0.0)
+	t.Equal(capped.HeapPop() as I64, 2, "capped no-BeginSearch pop 1")
+	t.Equal(capped.HeapPop() as I64, 1, "capped no-BeginSearch pop 2")
+}
+
+@Test
+fun TestWorkspaceGenerationWrapClearsHeapPosGen(t: ^testing.Test) {
+	var ws = PathWorkspace.New()
+	_ = ws.BeginSearch(8)
+	ws.HeapPush(1i32, 3.0, 0.0)
+	ws.HeapPush(3i32, 1.0, 0.0)
+	ws.HeapPush(5i32, 2.0, 0.0)
+	t.Assert(ws.heapPosGen[1] != 0u32 && ws.heapPosGen[3] != 0u32 && ws.heapPosGen[5] != 0u32, "heapPosGen stamped")
+
+	// Simulate generation reaching U32::MAX with live stale stamps.
+	ws.generation = 0xFFFFFFFFu32
+	ws.seenGen[2] = 0xFFFFFFFFu32
+	ws.closedGen[2] = 0xFFFFFFFFu32
+	ws.heapPosGen[2] = 0xFFFFFFFFu32
+
+	let wrapped = ws.BeginSearch(8)
+	t.Equal(wrapped as I64, 1, "generation wraps to 1")
+	t.Assert(ws.HeapEmpty(), "heap logically cleared on wrap")
+
+	var i: I64 = 0
+	for i < ws.heapPosGen.Len() {
+		t.Equal(ws.seenGen[i] as I64, 0, "seenGen cleared on wrap")
+		t.Equal(ws.closedGen[i] as I64, 0, "closedGen cleared on wrap")
+		t.Equal(ws.heapPosGen[i] as I64, 0, "heapPosGen cleared on wrap")
+		i += 1
+	}
+
+	// Verify indexed decrease-key still works cleanly after wrap.
+	ws.HeapPush(2i32, 10.0, 0.0)
+	ws.HeapPush(4i32, 5.0, 0.0)
+	ws.HeapPush(2i32, 1.0, 0.5)
+	t.Equal(ws.HeapPop() as I64, 2, "post-wrap decrease-key pops 2 first")
+	t.Equal(ws.HeapPop() as I64, 4, "post-wrap pops 4 second")
+	t.Assert(ws.HeapEmpty(), "post-wrap no duplicate pop")
+}
+
+@Test
+fun TestUniformAStar4DirAndNonPow2(t: ^testing.Test) {
+	var map = MustNewGrid(t, 30i32, 21i32)
+	map.SetBlockedRect(10i32, 0i32, 10i32, 14i32, true)
+	map.SetBlockedRect(20i32, 6i32, 20i32, 20i32, true)
+	let start = GridPos.New(2i32, 2i32)
+	let goal = GridPos.New(27i32, 18i32)
+	let opts4 = PathOptions{
+		allowDiagonal: false
+		allowCornerCutting: false
+		maxNodesExpanded: 100000
+	}
+	var ws = PathWorkspace.WithCapacity(30i32, 21i32)
+	let dRes = FindDijkstra(map, start, goal, opts4, var ws)
+	let dCost = ws.LastCost()
+	let aRes = FindAStar(map, start, goal, opts4, var ws)
+	let aCost = ws.LastCost()
+	match dRes {
+		.Some(dp) => match aRes {
+			.Some(ap) => {
+				t.Assert(ValidatePath(map, ap, opts4), "uniform 4-dir non-pow2 valid")
+				t.Assert(math.Abs(PathCost(map, ap) - PathCost(map, dp)) < 1.0e-9, "uniform 4-dir path cost matches")
+				t.Assert(math.Abs(aCost - dCost) < 1.0e-9, "uniform 4-dir LastCost matches")
+			}
+			.None => t.Fail("uniform 4-dir A* missed path")
+		}
+		.None => t.Fail("expected reachable 4-dir path")
+	}
+}

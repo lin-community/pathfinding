@@ -1,0 +1,229 @@
+//! Weighted A* and Dijkstra guided search reusing `PathWorkspace`.
+
+import core.math
+
+fun FindGuidedInto(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, useHeuristic: Bool, var ws: PathWorkspace, var out: List[GridPos]) -> Bool {
+	out.Clear()
+	if map.IsBlocked(start.x, start.y) || map.IsBlocked(goal.x, goal.y) {
+		ws.lastExpanded = 0
+		ws.lastCost = 0.0
+		ws.lastLimitExceeded = false
+		return false
+	}
+	if start.Equals(goal) {
+		ws.lastExpanded = 0
+		ws.lastCost = 0.0
+		ws.lastLimitExceeded = false
+		out.Push(start)
+		return true
+	}
+
+	let w = map.Width()
+	let h = map.Height()
+	let w64 = w as I64
+	let total = w64 * h as I64
+	let gen = ws.BeginSearch(total)
+	let startIdx = start.y as I64 * w64 + start.x as I64
+	let goalIdx = goal.y as I64 * w64 + goal.x as I64
+	let hScale = if useHeuristic { map.MinCost() } else { 0.0 }
+	let limit = if opts.maxNodesExpanded > 0 { opts.maxNodesExpanded } else { 0 }
+	let sqrt2 = math.SQRT2
+	let allowDiag = opts.allowDiagonal
+	let allowCut = opts.allowCornerCutting
+	let isUniform = map.IsUniform()
+	let blocked = map.blocked
+	let costs = map.costs
+	let gScore = ws.gScore
+	let parent = ws.parent
+	let seenGen = ws.seenGen
+	let closedGen = ws.closedGen
+	let gx = goal.x
+	let gy = goal.y
+
+	gScore[startIdx] = 0.0
+	parent[startIdx] = -1i32
+	seenGen[startIdx] = gen
+	let h0 = if useHeuristic { Heuristic(start, goal, allowDiag) * hScale } else { 0.0 }
+	ws.HeapPush(startIdx as I32, h0, 0.0)
+
+	var expanded: I64 = 0
+	for !ws.HeapEmpty() {
+		let curI32 = ws.HeapPop()
+		let cur = curI32 as I64
+		if closedGen[cur] == gen { continue }
+		if cur == goalIdx {
+			ws.lastExpanded = expanded
+			ws.lastCost = gScore[cur]
+			ReconstructPath(map, parent, cur, var out)
+			return true
+		}
+		if expanded >= limit {
+			ws.lastExpanded = expanded
+			ws.lastLimitExceeded = true
+			return false
+		}
+		closedGen[cur] = gen
+		expanded += 1
+
+		let cx = (cur % w64) as I32
+		let cy = (cur / w64) as I32
+		let curG = gScore[cur]
+		let hasE = cx + 1i32 < w
+		let hasW = cx > 0i32
+		let hasS = cy + 1i32 < h
+		let hasN = cy > 0i32
+		let openE = hasE && blocked[cur + 1] == 0u8
+		let openW = hasW && blocked[cur - 1] == 0u8
+		let openS = hasS && blocked[cur + w64] == 0u8
+		let openN = hasN && blocked[cur - w64] == 0u8
+
+		if openE {
+			let nIdx = cur + 1
+			if closedGen[nIdx] != gen {
+				let stepCost = if isUniform { 1.0 } else { costs[nIdx] }
+				let tentative = curG + stepCost
+				if seenGen[nIdx] != gen || tentative < gScore[nIdx] {
+					seenGen[nIdx] = gen
+					gScore[nIdx] = tentative
+					parent[nIdx] = curI32
+					let nh = if useHeuristic { HeuristicXY(cx + 1i32, cy, gx, gy, allowDiag) * hScale } else { 0.0 }
+					ws.HeapPush(nIdx as I32, tentative + nh, tentative)
+				}
+			}
+		}
+		if openW {
+			let nIdx = cur - 1
+			if closedGen[nIdx] != gen {
+				let stepCost = if isUniform { 1.0 } else { costs[nIdx] }
+				let tentative = curG + stepCost
+				if seenGen[nIdx] != gen || tentative < gScore[nIdx] {
+					seenGen[nIdx] = gen
+					gScore[nIdx] = tentative
+					parent[nIdx] = curI32
+					let nh = if useHeuristic { HeuristicXY(cx - 1i32, cy, gx, gy, allowDiag) * hScale } else { 0.0 }
+					ws.HeapPush(nIdx as I32, tentative + nh, tentative)
+				}
+			}
+		}
+		if openS {
+			let nIdx = cur + w64
+			if closedGen[nIdx] != gen {
+				let stepCost = if isUniform { 1.0 } else { costs[nIdx] }
+				let tentative = curG + stepCost
+				if seenGen[nIdx] != gen || tentative < gScore[nIdx] {
+					seenGen[nIdx] = gen
+					gScore[nIdx] = tentative
+					parent[nIdx] = curI32
+					let nh = if useHeuristic { HeuristicXY(cx, cy + 1i32, gx, gy, allowDiag) * hScale } else { 0.0 }
+					ws.HeapPush(nIdx as I32, tentative + nh, tentative)
+				}
+			}
+		}
+		if openN {
+			let nIdx = cur - w64
+			if closedGen[nIdx] != gen {
+				let stepCost = if isUniform { 1.0 } else { costs[nIdx] }
+				let tentative = curG + stepCost
+				if seenGen[nIdx] != gen || tentative < gScore[nIdx] {
+					seenGen[nIdx] = gen
+					gScore[nIdx] = tentative
+					parent[nIdx] = curI32
+					let nh = if useHeuristic { HeuristicXY(cx, cy - 1i32, gx, gy, allowDiag) * hScale } else { 0.0 }
+					ws.HeapPush(nIdx as I32, tentative + nh, tentative)
+				}
+			}
+		}
+
+		if allowDiag {
+			if hasE && hasS && (allowCut || openE && openS) {
+				let nIdx = cur + w64 + 1
+				if blocked[nIdx] == 0u8 && closedGen[nIdx] != gen {
+					let stepCost = if isUniform { sqrt2 } else { sqrt2 * costs[nIdx] }
+					let tentative = curG + stepCost
+					if seenGen[nIdx] != gen || tentative < gScore[nIdx] {
+						seenGen[nIdx] = gen
+						gScore[nIdx] = tentative
+						parent[nIdx] = curI32
+						let nh = if useHeuristic { HeuristicXY(cx + 1i32, cy + 1i32, gx, gy, true) * hScale } else { 0.0 }
+						ws.HeapPush(nIdx as I32, tentative + nh, tentative)
+					}
+				}
+			}
+			if hasE && hasN && (allowCut || openE && openN) {
+				let nIdx = cur - w64 + 1
+				if blocked[nIdx] == 0u8 && closedGen[nIdx] != gen {
+					let stepCost = if isUniform { sqrt2 } else { sqrt2 * costs[nIdx] }
+					let tentative = curG + stepCost
+					if seenGen[nIdx] != gen || tentative < gScore[nIdx] {
+						seenGen[nIdx] = gen
+						gScore[nIdx] = tentative
+						parent[nIdx] = curI32
+						let nh = if useHeuristic { HeuristicXY(cx + 1i32, cy - 1i32, gx, gy, true) * hScale } else { 0.0 }
+						ws.HeapPush(nIdx as I32, tentative + nh, tentative)
+					}
+				}
+			}
+			if hasW && hasS && (allowCut || openW && openS) {
+				let nIdx = cur + w64 - 1
+				if blocked[nIdx] == 0u8 && closedGen[nIdx] != gen {
+					let stepCost = if isUniform { sqrt2 } else { sqrt2 * costs[nIdx] }
+					let tentative = curG + stepCost
+					if seenGen[nIdx] != gen || tentative < gScore[nIdx] {
+						seenGen[nIdx] = gen
+						gScore[nIdx] = tentative
+						parent[nIdx] = curI32
+						let nh = if useHeuristic { HeuristicXY(cx - 1i32, cy + 1i32, gx, gy, true) * hScale } else { 0.0 }
+						ws.HeapPush(nIdx as I32, tentative + nh, tentative)
+					}
+				}
+			}
+			if hasW && hasN && (allowCut || openW && openN) {
+				let nIdx = cur - w64 - 1
+				if blocked[nIdx] == 0u8 && closedGen[nIdx] != gen {
+					let stepCost = if isUniform { sqrt2 } else { sqrt2 * costs[nIdx] }
+					let tentative = curG + stepCost
+					if seenGen[nIdx] != gen || tentative < gScore[nIdx] {
+						seenGen[nIdx] = gen
+						gScore[nIdx] = tentative
+						parent[nIdx] = curI32
+						let nh = if useHeuristic { HeuristicXY(cx - 1i32, cy - 1i32, gx, gy, true) * hScale } else { 0.0 }
+						ws.HeapPush(nIdx as I32, tentative + nh, tentative)
+					}
+				}
+			}
+		}
+	}
+
+	ws.lastExpanded = expanded
+	false
+}
+
+@NoGC
+@Inline
+fun Heuristic(a: GridPos, b: GridPos, allowDiagonal: Bool) -> F64 {
+	HeuristicXY(a.x, a.y, b.x, b.y, allowDiagonal)
+}
+
+@NoGC
+@Inline
+fun HeuristicXY(ax: I32, ay: I32, bx: I32, by: I32, allowDiagonal: Bool) -> F64 {
+	let dx = math.AbsI64(ax as I64 - bx as I64) as F64
+	let dy = math.AbsI64(ay as I64 - by as I64) as F64
+	if allowDiagonal {
+		let lo = if dx < dy { dx } else { dy }
+		let hi = if dx > dy { dx } else { dy }
+		hi - lo + math.SQRT2 * lo
+	} else {
+		dx + dy
+	}
+}
+
+fun ReconstructPath(map: GridMap, parent: List[I32], goalIdx: I64, var out: List[GridPos]) {
+	out.Clear()
+	var cur = goalIdx
+	for cur >= 0 {
+		out.Push(map.PosOf(cur))
+		cur = parent[cur] as I64
+	}
+	ReversePositions(var out)
+}

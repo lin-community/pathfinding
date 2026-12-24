@@ -100,6 +100,9 @@ pub struct PathWorkspace {
 	heapIdx: List[I32]
 	heapF: List[F64]
 	heapG: List[F64]
+	heapPos: List[I32]
+	heapPosGen: List[U32]
+	heapLen: I64
 	jumpScratch: List[GridPos]
 	generation: U32
 	lastExpanded: I64
@@ -118,6 +121,9 @@ def PathWorkspace {
 			heapIdx: []
 			heapF: []
 			heapG: []
+			heapPos: []
+			heapPosGen: []
+			heapLen: 0
 			jumpScratch: []
 			generation: 0u32
 			lastExpanded: 0
@@ -145,12 +151,33 @@ def PathWorkspace {
 			self.parent.Reserve(cellCount)
 			self.seenGen.Reserve(cellCount)
 			self.closedGen.Reserve(cellCount)
+			self.heapPos.Reserve(cellCount)
+			self.heapPosGen.Reserve(cellCount)
 			var i = self.gScore.Len()
 			for i < cellCount {
 				self.gScore.Push(0.0)
 				self.parent.Push(-1i32)
 				self.seenGen.Push(0u32)
 				self.closedGen.Push(0u32)
+				self.heapPos.Push(-1i32)
+				self.heapPosGen.Push(0u32)
+				i += 1
+			}
+		}
+	}
+
+	/// Ensures the priority-queue backing arrays can hold `cellCount` unique indexed entries without allocating.
+	fun EnsureHeapCapacity(var self, cellCount: I64) {
+		if cellCount <= 0 { return }
+		if self.heapIdx.Len() < cellCount {
+			self.heapIdx.Reserve(cellCount)
+			self.heapF.Reserve(cellCount)
+			self.heapG.Reserve(cellCount)
+			var i = self.heapIdx.Len()
+			for i < cellCount {
+				self.heapIdx.Push(0i32)
+				self.heapF.Push(0.0)
+				self.heapG.Push(0.0)
 				i += 1
 			}
 		}
@@ -159,9 +186,7 @@ def PathWorkspace {
 	/// Resets per-search state using O(1) generation stamping (wraps cleanly at `U32::MAX`).
 	pub fun BeginSearch(var self, cellCount: I64) -> U32 {
 		self.EnsureCapacity(cellCount)
-		self.heapIdx.Clear()
-		self.heapF.Clear()
-		self.heapG.Clear()
+		self.heapLen = 0
 		self.lastExpanded = 0
 		self.lastCost = 0.0
 		self.lastLimitExceeded = false
@@ -171,6 +196,7 @@ def PathWorkspace {
 			for i < n {
 				self.seenGen[i] = 0u32
 				self.closedGen[i] = 0u32
+				self.heapPosGen[i] = 0u32
 				i += 1
 			}
 			self.generation = 1u32
@@ -201,77 +227,96 @@ def PathWorkspace {
 		self.lastLimitExceeded
 	}
 
-	/// Pushes `(idx, f, g)` onto the binary min-heap, tie-breaking equal `f` by larger `g`.
+	/// Pushes `(idx, f, g)` onto the indexed 4-ary min-heap, tie-breaking equal `f` by larger `g`.
+	///
+	/// When `idx` is already queued in the current search generation, performs an in-place
+	/// priority update (decrease-key / rebalance) instead of inserting a duplicate entry.
+	/// Direct calls without `BeginSearch` fall back safely to an unindexed 4-ary heap push.
 	pub fun HeapPush(var self, idx: I32, f: F64, g: F64) {
-		var i = self.heapIdx.Len()
-		self.heapIdx.Push(idx)
-		self.heapF.Push(f)
-		self.heapG.Push(g)
-		for i > 0 {
-			let p = (i - 1) / 2
-			let pf = self.heapF[p]
-			let pg = self.heapG[p]
-			if f < pf || f == pf && g > pg {
-				self.heapIdx[i] = self.heapIdx[p]
-				self.heapF[i] = pf
-				self.heapG[i] = pg
-				i = p
-			} else {
-				break
+		let gen = self.generation
+		let heapIdx = self.heapIdx
+		let heapF = self.heapF
+		let heapG = self.heapG
+		let heapPos = self.heapPos
+		let heapPosGen = self.heapPosGen
+		let posLen = heapPos.Len()
+		let idx64 = idx as I64
+
+		if gen != 0u32 && idx >= 0i32 && idx64 < posLen {
+			if heapPosGen[idx64] == gen {
+				let pos = heapPos[idx64] as I64
+				let oldF = heapF[pos]
+				let oldG = heapG[pos]
+				if f < oldF || f == oldF && g > oldG {
+					HeapSiftUp4Tracked(heapIdx, heapF, heapG, heapPos, pos, idx, f, g)
+				} else {
+					HeapSiftDown4Tracked(heapIdx, heapF, heapG, heapPos, pos, self.heapLen, idx, f, g)
+				}
+				return
 			}
+			let pos = self.heapLen
+			if pos < heapIdx.Len() {
+				heapIdx[pos] = idx
+				heapF[pos] = f
+				heapG[pos] = g
+			} else {
+				heapIdx.Push(idx)
+				heapF.Push(f)
+				heapG.Push(g)
+			}
+			self.heapLen = pos + 1
+			heapPosGen[idx64] = gen
+			HeapSiftUp4Tracked(heapIdx, heapF, heapG, heapPos, pos, idx, f, g)
+			return
 		}
-		self.heapIdx[i] = idx
-		self.heapF[i] = f
-		self.heapG[i] = g
+
+		let pos = self.heapLen
+		if pos < heapIdx.Len() {
+			heapIdx[pos] = idx
+			heapF[pos] = f
+			heapG[pos] = g
+		} else {
+			heapIdx.Push(idx)
+			heapF.Push(f)
+			heapG.Push(g)
+		}
+		self.heapLen = pos + 1
+		HeapSiftUp4Untracked(heapIdx, heapF, heapG, pos, idx, f, g)
 	}
 
 	/// Pops the minimum-priority node index, returning `-1` when the heap is empty.
+	@NoGC
 	pub fun HeapPop(var self) -> I32 {
-		let n = self.heapIdx.Len()
+		let n = self.heapLen
 		if n == 0 { return -1i32 }
-		let top = self.heapIdx[0]
+		let heapIdx = self.heapIdx
+		let heapF = self.heapF
+		let heapG = self.heapG
+		let top = heapIdx[0]
 		let last = n - 1
-		if last == 0 {
-			self.heapIdx.Clear()
-			self.heapF.Clear()
-			self.heapG.Clear()
+		self.heapLen = last
+
+		if self.generation != 0u32 {
+			let heapPos = self.heapPos
+			let heapPosGen = self.heapPosGen
+			let posLen = heapPos.Len()
+			let top64 = top as I64
+			if top >= 0i32 && top64 < posLen {
+				heapPosGen[top64] = 0u32
+			}
+			if last == 0 { return top }
+			let moveIdx = heapIdx[last]
+			let moveF = heapF[last]
+			let moveG = heapG[last]
+			HeapSiftDown4Tracked(heapIdx, heapF, heapG, heapPos, 0, last, moveIdx, moveF, moveG)
 			return top
 		}
-		let moveIdx = self.heapIdx[last]
-		let moveF = self.heapF[last]
-		let moveG = self.heapG[last]
-		_ = self.heapIdx.Pop()
-		_ = self.heapF.Pop()
-		_ = self.heapG.Pop()
-		var i: I64 = 0
-		for true {
-			let left = i * 2 + 1
-			if left >= last { break }
-			var best = left
-			var bestF = self.heapF[left]
-			var bestG = self.heapG[left]
-			let right = left + 1
-			if right < last {
-				let rf = self.heapF[right]
-				let rg = self.heapG[right]
-				if rf < bestF || rf == bestF && rg > bestG {
-					best = right
-					bestF = rf
-					bestG = rg
-				}
-			}
-			if bestF < moveF || bestF == moveF && bestG > moveG {
-				self.heapIdx[i] = self.heapIdx[best]
-				self.heapF[i] = bestF
-				self.heapG[i] = bestG
-				i = best
-			} else {
-				break
-			}
-		}
-		self.heapIdx[i] = moveIdx
-		self.heapF[i] = moveF
-		self.heapG[i] = moveG
+
+		if last == 0 { return top }
+		let moveIdx = heapIdx[last]
+		let moveF = heapF[last]
+		let moveG = heapG[last]
+		HeapSiftDown4Untracked(heapIdx, heapF, heapG, 0, last, moveIdx, moveF, moveG)
 		top
 	}
 
@@ -279,8 +324,142 @@ def PathWorkspace {
 	@NoGC
 	@Inline
 	pub fun HeapEmpty(self) -> Bool {
-		self.heapIdx.Len() == 0
+		self.heapLen == 0
 	}
+}
+
+@NoGC
+@Inline
+fun HeapSiftUp4Tracked(heapIdx: List[I32], heapF: List[F64], heapG: List[F64], heapPos: List[I32], startPos: I64, idx: I32, f: F64, g: F64) {
+	var i = startPos
+	for i > 0 {
+		let p = i - 1 >> 2
+		let pf = heapF[p]
+		if f < pf || f == pf && g > heapG[p] {
+			let moved = heapIdx[p]
+			heapIdx[i] = moved
+			heapF[i] = pf
+			heapG[i] = heapG[p]
+			heapPos[moved as I64] = i as I32
+			i = p
+		} else {
+			break
+		}
+	}
+	heapIdx[i] = idx
+	heapF[i] = f
+	heapG[i] = g
+	heapPos[idx as I64] = i as I32
+}
+
+@NoGC
+@Inline
+fun HeapSiftDown4Tracked(heapIdx: List[I32], heapF: List[F64], heapG: List[F64], heapPos: List[I32], startPos: I64, last: I64, moveIdx: I32, moveF: F64, moveG: F64) {
+	var i = startPos
+	for true {
+		let c0 = (i << 2) + 1
+		if c0 >= last { break }
+		var best = c0
+		var bestF = heapF[c0]
+		if c0 + 3 < last {
+			let c1 = c0 + 1
+			let f1 = heapF[c1]
+			if f1 < bestF || f1 == bestF && heapG[c1] > heapG[best] {
+				best = c1
+				bestF = f1
+			}
+			let c2 = c0 + 2
+			let f2 = heapF[c2]
+			if f2 < bestF || f2 == bestF && heapG[c2] > heapG[best] {
+				best = c2
+				bestF = f2
+			}
+			let c3 = c0 + 3
+			let f3 = heapF[c3]
+			if f3 < bestF || f3 == bestF && heapG[c3] > heapG[best] {
+				best = c3
+				bestF = f3
+			}
+		} else {
+			var c = c0 + 1
+			for c < last {
+				let cf = heapF[c]
+				if cf < bestF || cf == bestF && heapG[c] > heapG[best] {
+					best = c
+					bestF = cf
+				}
+				c += 1
+			}
+		}
+		if bestF < moveF || bestF == moveF && heapG[best] > moveG {
+			let moved = heapIdx[best]
+			heapIdx[i] = moved
+			heapF[i] = bestF
+			heapG[i] = heapG[best]
+			heapPos[moved as I64] = i as I32
+			i = best
+		} else {
+			break
+		}
+	}
+	heapIdx[i] = moveIdx
+	heapF[i] = moveF
+	heapG[i] = moveG
+	heapPos[moveIdx as I64] = i as I32
+}
+
+@NoGC
+@Inline
+fun HeapSiftUp4Untracked(heapIdx: List[I32], heapF: List[F64], heapG: List[F64], startPos: I64, idx: I32, f: F64, g: F64) {
+	var i = startPos
+	for i > 0 {
+		let p = i - 1 >> 2
+		let pf = heapF[p]
+		if f < pf || f == pf && g > heapG[p] {
+			heapIdx[i] = heapIdx[p]
+			heapF[i] = pf
+			heapG[i] = heapG[p]
+			i = p
+		} else {
+			break
+		}
+	}
+	heapIdx[i] = idx
+	heapF[i] = f
+	heapG[i] = g
+}
+
+@NoGC
+@Inline
+fun HeapSiftDown4Untracked(heapIdx: List[I32], heapF: List[F64], heapG: List[F64], startPos: I64, last: I64, moveIdx: I32, moveF: F64, moveG: F64) {
+	var i = startPos
+	for true {
+		let c0 = (i << 2) + 1
+		if c0 >= last { break }
+		var best = c0
+		var bestF = heapF[c0]
+		var c = c0 + 1
+		let limit = if c0 + 4 < last { c0 + 4 } else { last }
+		for c < limit {
+			let cf = heapF[c]
+			if cf < bestF || cf == bestF && heapG[c] > heapG[best] {
+				best = c
+				bestF = cf
+			}
+			c += 1
+		}
+		if bestF < moveF || bestF == moveF && heapG[best] > moveG {
+			heapIdx[i] = heapIdx[best]
+			heapF[i] = bestF
+			heapG[i] = heapG[best]
+			i = best
+		} else {
+			break
+		}
+	}
+	heapIdx[i] = moveIdx
+	heapF[i] = moveF
+	heapG[i] = moveG
 }
 
 /// Returns IEEE-754 positive infinity without division by zero.

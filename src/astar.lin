@@ -13,6 +13,31 @@ pub fun FindAStar(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions
 
 /// Zero-overhead variant of `FindAStar` writing the resulting path into caller-owned `out`.
 pub fun FindAStarInto(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, var ws: PathWorkspace, var out: List[GridPos]) -> Bool {
+	if map.IsUniform() {
+		out.Clear()
+		if map.IsBlocked(start.x, start.y) || map.IsBlocked(goal.x, goal.y) {
+			ws.lastExpanded = 0
+			ws.lastCost = 0.0
+			ws.lastLimitExceeded = false
+			return false
+		}
+		if start.Equals(goal) {
+			ws.lastExpanded = 0
+			ws.lastCost = 0.0
+			ws.lastLimitExceeded = false
+			out.Push(start)
+			return true
+		}
+		let total = map.Width() as I64 * map.Height() as I64
+		let gen = ws.BeginSearch(total)
+		ws.EnsureHeapCapacity(total)
+		let goalIdx = FindAStarUniformInto(map, start, goal, opts, gen, var ws)
+		if goalIdx >= 0 {
+			ReconstructPath(map, ws.parent, goalIdx, var out)
+			return true
+		}
+		return false
+	}
 	FindGuidedInto(map, start, goal, opts, true, var ws, var out)
 }
 
@@ -32,228 +57,479 @@ pub fun FindDijkstraInto(map: GridMap, start: GridPos, goal: GridPos, opts: Path
 	FindGuidedInto(map, start, goal, opts, false, var ws, var out)
 }
 
-fun FindGuidedInto(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, useHeuristic: Bool, var ws: PathWorkspace, var out: List[GridPos]) -> Bool {
-	out.Clear()
-	if map.IsBlocked(start.x, start.y) || map.IsBlocked(goal.x, goal.y) {
-		ws.lastExpanded = 0
-		ws.lastCost = 0.0
-		ws.lastLimitExceeded = false
-		return false
-	}
-	if start.Equals(goal) {
-		ws.lastExpanded = 0
-		ws.lastCost = 0.0
-		ws.lastLimitExceeded = false
-		out.Push(start)
-		return true
-	}
-
-	let w = map.Width()
-	let h = map.Height()
+/// Dedicated `@NoGC` fast path for uniform-cost A* (no per-neighbor `isUniform`/`useHeuristic` branches,
+/// shift/mask coordinate decoding for power-of-2 widths, exact `F64` + `math.SQRT2` precision).
+///
+/// Caller must have validated start/goal and invoked `ws.BeginSearch(total)` and `ws.EnsureHeapCapacity(total)`.
+/// Returns the goal flat index on success, or `-1` when unreachable or limited.
+@NoGC
+fun FindAStarUniformInto(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, gen: U32, var ws: PathWorkspace) -> I64 {
+	let w = map.width
+	let h = map.height
 	let w64 = w as I64
-	let total = w64 * h as I64
-	let gen = ws.BeginSearch(total)
+	let isPow2 = w64 > 0 && w64 & w64 - 1 == 0
+	var wShift: I64 = 0
+	if isPow2 {
+		var tmp = w64
+		for tmp > 1 {
+			tmp = tmp >> 1
+			wShift += 1
+		}
+	}
+	let wMask = w64 - 1
+
 	let startIdx = start.y as I64 * w64 + start.x as I64
 	let goalIdx = goal.y as I64 * w64 + goal.x as I64
-	let hScale = if useHeuristic { map.MinCost() } else { 0.0 }
 	let limit = if opts.maxNodesExpanded > 0 { opts.maxNodesExpanded } else { 0 }
 	let sqrt2 = math.SQRT2
 	let allowDiag = opts.allowDiagonal
 	let allowCut = opts.allowCornerCutting
-	let isUniform = map.IsUniform()
 	let blocked = map.blocked
-	let costs = map.costs
 	let gScore = ws.gScore
 	let parent = ws.parent
 	let seenGen = ws.seenGen
-	let closedGen = ws.closedGen
+	let heapIdx = ws.heapIdx
+	let heapF = ws.heapF
+	let heapG = ws.heapG
+	let heapPos = ws.heapPos
+	let heapPosGen = ws.heapPosGen
 	let gx = goal.x
 	let gy = goal.y
 
 	gScore[startIdx] = 0.0
 	parent[startIdx] = -1i32
 	seenGen[startIdx] = gen
-	let h0 = if useHeuristic { Heuristic(start, goal, allowDiag) * hScale } else { 0.0 }
-	ws.HeapPush(startIdx as I32, h0, 0.0)
+	let h0 = if allowDiag { OctileXY(start.x, start.y, gx, gy) } else { ManhattanXY(start.x, start.y, gx, gy) }
+	heapIdx[0] = startIdx as I32
+	heapF[0] = h0
+	heapG[0] = 0.0
+	heapPos[startIdx] = 0i32
+	heapPosGen[startIdx] = gen
+	var heapLen: I64 = 1
 
 	var expanded: I64 = 0
-	for !ws.HeapEmpty() {
-		let curI32 = ws.HeapPop()
+	var pendIdx: Array[I32, 8] = [0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32]
+	var pendF: Array[F64, 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+	var pendG: Array[F64, 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+	for heapLen > 0 {
+		let curI32 = heapIdx[0]
 		let cur = curI32 as I64
-		if closedGen[cur] == gen { continue }
+		heapPosGen[cur] = 0u32
+		let last = heapLen - 1
+		heapLen = last
+		if last > 0 {
+			let moveIdx = heapIdx[last]
+			let moveF = heapF[last]
+			let moveG = heapG[last]
+			var hi: I64 = 0
+			for true {
+				let c0 = (hi << 2) + 1
+				if c0 >= last { break }
+				var best = c0
+				var bestF = heapF[c0]
+				if c0 + 3 < last {
+					let f1 = heapF[c0 + 1]
+					if f1 < bestF || f1 == bestF && heapG[c0 + 1] > heapG[best] {
+						best = c0 + 1
+						bestF = f1
+					}
+					let f2 = heapF[c0 + 2]
+					if f2 < bestF || f2 == bestF && heapG[c0 + 2] > heapG[best] {
+						best = c0 + 2
+						bestF = f2
+					}
+					let f3 = heapF[c0 + 3]
+					if f3 < bestF || f3 == bestF && heapG[c0 + 3] > heapG[best] {
+						best = c0 + 3
+						bestF = f3
+					}
+				} else {
+					var c = c0 + 1
+					for c < last {
+						let cf = heapF[c]
+						if cf < bestF || cf == bestF && heapG[c] > heapG[best] {
+							best = c
+							bestF = cf
+						}
+						c += 1
+					}
+				}
+				if bestF < moveF || bestF == moveF && heapG[best] > moveG {
+					let moved = heapIdx[best]
+					heapIdx[hi] = moved
+					heapF[hi] = bestF
+					heapG[hi] = heapG[best]
+					heapPos[moved as I64] = hi as I32
+					hi = best
+				} else {
+					break
+				}
+			}
+			heapIdx[hi] = moveIdx
+			heapF[hi] = moveF
+			heapG[hi] = moveG
+			heapPos[moveIdx as I64] = hi as I32
+		}
 		if cur == goalIdx {
+			ws.heapLen = heapLen
 			ws.lastExpanded = expanded
 			ws.lastCost = gScore[cur]
-			ReconstructPath(map, parent, cur, var out)
-			return true
+			return cur
 		}
 		if expanded >= limit {
+			ws.heapLen = heapLen
 			ws.lastExpanded = expanded
 			ws.lastLimitExceeded = true
-			return false
+			return -1
 		}
-		closedGen[cur] = gen
+		heapPos[cur] = -2i32
 		expanded += 1
 
-		let cx = (cur % w64) as I32
-		let cy = (cur / w64) as I32
+		var cx: I32 = 0i32
+		var cy: I32 = 0i32
+		if isPow2 {
+			cx = (cur & wMask) as I32
+			cy = (cur >> wShift) as I32
+		} else {
+			let cy64 = cur / w64
+			cy = cy64 as I32
+			cx = (cur - cy64 * w64) as I32
+		}
+
 		let curG = gScore[cur]
+		let cardG = curG + 1.0
 		let hasE = cx + 1i32 < w
 		let hasW = cx > 0i32
 		let hasS = cy + 1i32 < h
 		let hasN = cy > 0i32
+		let sRow = cur + w64
+		let nRow = cur - w64
 		let openE = hasE && blocked[cur + 1] == 0u8
 		let openW = hasW && blocked[cur - 1] == 0u8
-		let openS = hasS && blocked[cur + w64] == 0u8
-		let openN = hasN && blocked[cur - w64] == 0u8
-
-		if openE {
-			let nIdx = cur + 1
-			if closedGen[nIdx] != gen {
-				let stepCost = if isUniform { 1.0 } else { costs[nIdx] }
-				let tentative = curG + stepCost
-				if seenGen[nIdx] != gen || tentative < gScore[nIdx] {
-					seenGen[nIdx] = gen
-					gScore[nIdx] = tentative
-					parent[nIdx] = curI32
-					let nh = if useHeuristic { HeuristicXY(cx + 1i32, cy, gx, gy, allowDiag) * hScale } else { 0.0 }
-					ws.HeapPush(nIdx as I32, tentative + nh, tentative)
-				}
-			}
-		}
-		if openW {
-			let nIdx = cur - 1
-			if closedGen[nIdx] != gen {
-				let stepCost = if isUniform { 1.0 } else { costs[nIdx] }
-				let tentative = curG + stepCost
-				if seenGen[nIdx] != gen || tentative < gScore[nIdx] {
-					seenGen[nIdx] = gen
-					gScore[nIdx] = tentative
-					parent[nIdx] = curI32
-					let nh = if useHeuristic { HeuristicXY(cx - 1i32, cy, gx, gy, allowDiag) * hScale } else { 0.0 }
-					ws.HeapPush(nIdx as I32, tentative + nh, tentative)
-				}
-			}
-		}
-		if openS {
-			let nIdx = cur + w64
-			if closedGen[nIdx] != gen {
-				let stepCost = if isUniform { 1.0 } else { costs[nIdx] }
-				let tentative = curG + stepCost
-				if seenGen[nIdx] != gen || tentative < gScore[nIdx] {
-					seenGen[nIdx] = gen
-					gScore[nIdx] = tentative
-					parent[nIdx] = curI32
-					let nh = if useHeuristic { HeuristicXY(cx, cy + 1i32, gx, gy, allowDiag) * hScale } else { 0.0 }
-					ws.HeapPush(nIdx as I32, tentative + nh, tentative)
-				}
-			}
-		}
-		if openN {
-			let nIdx = cur - w64
-			if closedGen[nIdx] != gen {
-				let stepCost = if isUniform { 1.0 } else { costs[nIdx] }
-				let tentative = curG + stepCost
-				if seenGen[nIdx] != gen || tentative < gScore[nIdx] {
-					seenGen[nIdx] = gen
-					gScore[nIdx] = tentative
-					parent[nIdx] = curI32
-					let nh = if useHeuristic { HeuristicXY(cx, cy - 1i32, gx, gy, allowDiag) * hScale } else { 0.0 }
-					ws.HeapPush(nIdx as I32, tentative + nh, tentative)
-				}
-			}
-		}
+		let openS = hasS && blocked[sRow] == 0u8
+		let openN = hasN && blocked[nRow] == 0u8
+		let dx0 = if cx >= gx { cx - gx } else { gx - cx }
+		let dy0 = if cy >= gy { cy - gy } else { gy - cy }
+		let dxE = if cx + 1i32 >= gx { cx + 1i32 - gx } else { gx - cx - 1i32 }
+		let dxW = if cx - 1i32 >= gx { cx - 1i32 - gx } else { gx - cx + 1i32 }
+		let dyS = if cy + 1i32 >= gy { cy + 1i32 - gy } else { gy - cy - 1i32 }
+		let dyN = if cy - 1i32 >= gy { cy - 1i32 - gy } else { gy - cy + 1i32 }
+		var pn: I64 = 0
 
 		if allowDiag {
-			if hasE && hasS && (allowCut || openE && openS) {
-				let nIdx = cur + w64 + 1
-				if blocked[nIdx] == 0u8 && closedGen[nIdx] != gen {
-					let stepCost = if isUniform { sqrt2 } else { sqrt2 * costs[nIdx] }
-					let tentative = curG + stepCost
-					if seenGen[nIdx] != gen || tentative < gScore[nIdx] {
-						seenGen[nIdx] = gen
-						gScore[nIdx] = tentative
-						parent[nIdx] = curI32
-						let nh = if useHeuristic { HeuristicXY(cx + 1i32, cy + 1i32, gx, gy, true) * hScale } else { 0.0 }
-						ws.HeapPush(nIdx as I32, tentative + nh, tentative)
-					}
+			if openE {
+				let nIdx = cur + 1
+				if seenGen[nIdx] != gen {
+					seenGen[nIdx] = gen
+					heapPosGen[nIdx] = gen
+					heapPos[nIdx] = -1i32
+					gScore[nIdx] = cardG
+					parent[nIdx] = curI32
+					pendIdx[pn] = nIdx as I32
+					pendF[pn] = cardG + OctileD(dxE, dy0)
+					pendG[pn] = cardG
+					pn += 1
+				} else if heapPos[nIdx] != -2i32 && cardG < gScore[nIdx] {
+					gScore[nIdx] = cardG
+					parent[nIdx] = curI32
+					pendIdx[pn] = nIdx as I32
+					pendF[pn] = cardG + OctileD(dxE, dy0)
+					pendG[pn] = cardG
+					pn += 1
 				}
 			}
-			if hasE && hasN && (allowCut || openE && openN) {
-				let nIdx = cur - w64 + 1
-				if blocked[nIdx] == 0u8 && closedGen[nIdx] != gen {
-					let stepCost = if isUniform { sqrt2 } else { sqrt2 * costs[nIdx] }
-					let tentative = curG + stepCost
-					if seenGen[nIdx] != gen || tentative < gScore[nIdx] {
-						seenGen[nIdx] = gen
-						gScore[nIdx] = tentative
-						parent[nIdx] = curI32
-						let nh = if useHeuristic { HeuristicXY(cx + 1i32, cy - 1i32, gx, gy, true) * hScale } else { 0.0 }
-						ws.HeapPush(nIdx as I32, tentative + nh, tentative)
-					}
+			if openW {
+				let nIdx = cur - 1
+				if seenGen[nIdx] != gen {
+					seenGen[nIdx] = gen
+					heapPosGen[nIdx] = gen
+					heapPos[nIdx] = -1i32
+					gScore[nIdx] = cardG
+					parent[nIdx] = curI32
+					pendIdx[pn] = nIdx as I32
+					pendF[pn] = cardG + OctileD(dxW, dy0)
+					pendG[pn] = cardG
+					pn += 1
+				} else if heapPos[nIdx] != -2i32 && cardG < gScore[nIdx] {
+					gScore[nIdx] = cardG
+					parent[nIdx] = curI32
+					pendIdx[pn] = nIdx as I32
+					pendF[pn] = cardG + OctileD(dxW, dy0)
+					pendG[pn] = cardG
+					pn += 1
 				}
 			}
-			if hasW && hasS && (allowCut || openW && openS) {
-				let nIdx = cur + w64 - 1
-				if blocked[nIdx] == 0u8 && closedGen[nIdx] != gen {
-					let stepCost = if isUniform { sqrt2 } else { sqrt2 * costs[nIdx] }
-					let tentative = curG + stepCost
-					if seenGen[nIdx] != gen || tentative < gScore[nIdx] {
-						seenGen[nIdx] = gen
-						gScore[nIdx] = tentative
-						parent[nIdx] = curI32
-						let nh = if useHeuristic { HeuristicXY(cx - 1i32, cy + 1i32, gx, gy, true) * hScale } else { 0.0 }
-						ws.HeapPush(nIdx as I32, tentative + nh, tentative)
-					}
+			if openS {
+				if seenGen[sRow] != gen {
+					seenGen[sRow] = gen
+					heapPosGen[sRow] = gen
+					heapPos[sRow] = -1i32
+					gScore[sRow] = cardG
+					parent[sRow] = curI32
+					pendIdx[pn] = sRow as I32
+					pendF[pn] = cardG + OctileD(dx0, dyS)
+					pendG[pn] = cardG
+					pn += 1
+				} else if heapPos[sRow] != -2i32 && cardG < gScore[sRow] {
+					gScore[sRow] = cardG
+					parent[sRow] = curI32
+					pendIdx[pn] = sRow as I32
+					pendF[pn] = cardG + OctileD(dx0, dyS)
+					pendG[pn] = cardG
+					pn += 1
 				}
 			}
-			if hasW && hasN && (allowCut || openW && openN) {
-				let nIdx = cur - w64 - 1
-				if blocked[nIdx] == 0u8 && closedGen[nIdx] != gen {
-					let stepCost = if isUniform { sqrt2 } else { sqrt2 * costs[nIdx] }
-					let tentative = curG + stepCost
-					if seenGen[nIdx] != gen || tentative < gScore[nIdx] {
-						seenGen[nIdx] = gen
-						gScore[nIdx] = tentative
-						parent[nIdx] = curI32
-						let nh = if useHeuristic { HeuristicXY(cx - 1i32, cy - 1i32, gx, gy, true) * hScale } else { 0.0 }
-						ws.HeapPush(nIdx as I32, tentative + nh, tentative)
-					}
+			if openN {
+				if seenGen[nRow] != gen {
+					seenGen[nRow] = gen
+					heapPosGen[nRow] = gen
+					heapPos[nRow] = -1i32
+					gScore[nRow] = cardG
+					parent[nRow] = curI32
+					pendIdx[pn] = nRow as I32
+					pendF[pn] = cardG + OctileD(dx0, dyN)
+					pendG[pn] = cardG
+					pn += 1
+				} else if heapPos[nRow] != -2i32 && cardG < gScore[nRow] {
+					gScore[nRow] = cardG
+					parent[nRow] = curI32
+					pendIdx[pn] = nRow as I32
+					pendF[pn] = cardG + OctileD(dx0, dyN)
+					pendG[pn] = cardG
+					pn += 1
+				}
+			}
+			let diagG = curG + sqrt2
+			if hasE && hasS && (allowCut || openE && openS) && blocked[sRow + 1] == 0u8 {
+				let nIdx = sRow + 1
+				if seenGen[nIdx] != gen {
+					seenGen[nIdx] = gen
+					heapPosGen[nIdx] = gen
+					heapPos[nIdx] = -1i32
+					gScore[nIdx] = diagG
+					parent[nIdx] = curI32
+					pendIdx[pn] = nIdx as I32
+					pendF[pn] = diagG + OctileD(dxE, dyS)
+					pendG[pn] = diagG
+					pn += 1
+				} else if heapPos[nIdx] != -2i32 && diagG < gScore[nIdx] {
+					gScore[nIdx] = diagG
+					parent[nIdx] = curI32
+					pendIdx[pn] = nIdx as I32
+					pendF[pn] = diagG + OctileD(dxE, dyS)
+					pendG[pn] = diagG
+					pn += 1
+				}
+			}
+			if hasE && hasN && (allowCut || openE && openN) && blocked[nRow + 1] == 0u8 {
+				let nIdx = nRow + 1
+				if seenGen[nIdx] != gen {
+					seenGen[nIdx] = gen
+					heapPosGen[nIdx] = gen
+					heapPos[nIdx] = -1i32
+					gScore[nIdx] = diagG
+					parent[nIdx] = curI32
+					pendIdx[pn] = nIdx as I32
+					pendF[pn] = diagG + OctileD(dxE, dyN)
+					pendG[pn] = diagG
+					pn += 1
+				} else if heapPos[nIdx] != -2i32 && diagG < gScore[nIdx] {
+					gScore[nIdx] = diagG
+					parent[nIdx] = curI32
+					pendIdx[pn] = nIdx as I32
+					pendF[pn] = diagG + OctileD(dxE, dyN)
+					pendG[pn] = diagG
+					pn += 1
+				}
+			}
+			if hasW && hasS && (allowCut || openW && openS) && blocked[sRow - 1] == 0u8 {
+				let nIdx = sRow - 1
+				if seenGen[nIdx] != gen {
+					seenGen[nIdx] = gen
+					heapPosGen[nIdx] = gen
+					heapPos[nIdx] = -1i32
+					gScore[nIdx] = diagG
+					parent[nIdx] = curI32
+					pendIdx[pn] = nIdx as I32
+					pendF[pn] = diagG + OctileD(dxW, dyS)
+					pendG[pn] = diagG
+					pn += 1
+				} else if heapPos[nIdx] != -2i32 && diagG < gScore[nIdx] {
+					gScore[nIdx] = diagG
+					parent[nIdx] = curI32
+					pendIdx[pn] = nIdx as I32
+					pendF[pn] = diagG + OctileD(dxW, dyS)
+					pendG[pn] = diagG
+					pn += 1
+				}
+			}
+			if hasW && hasN && (allowCut || openW && openN) && blocked[nRow - 1] == 0u8 {
+				let nIdx = nRow - 1
+				if seenGen[nIdx] != gen {
+					seenGen[nIdx] = gen
+					heapPosGen[nIdx] = gen
+					heapPos[nIdx] = -1i32
+					gScore[nIdx] = diagG
+					parent[nIdx] = curI32
+					pendIdx[pn] = nIdx as I32
+					pendF[pn] = diagG + OctileD(dxW, dyN)
+					pendG[pn] = diagG
+					pn += 1
+				} else if heapPos[nIdx] != -2i32 && diagG < gScore[nIdx] {
+					gScore[nIdx] = diagG
+					parent[nIdx] = curI32
+					pendIdx[pn] = nIdx as I32
+					pendF[pn] = diagG + OctileD(dxW, dyN)
+					pendG[pn] = diagG
+					pn += 1
+				}
+			}
+		} else {
+			if openE {
+				let nIdx = cur + 1
+				if seenGen[nIdx] != gen {
+					seenGen[nIdx] = gen
+					heapPosGen[nIdx] = gen
+					heapPos[nIdx] = -1i32
+					gScore[nIdx] = cardG
+					parent[nIdx] = curI32
+					pendIdx[pn] = nIdx as I32
+					pendF[pn] = cardG + (dxE + dy0) as F64
+					pendG[pn] = cardG
+					pn += 1
+				} else if heapPos[nIdx] != -2i32 && cardG < gScore[nIdx] {
+					gScore[nIdx] = cardG
+					parent[nIdx] = curI32
+					pendIdx[pn] = nIdx as I32
+					pendF[pn] = cardG + (dxE + dy0) as F64
+					pendG[pn] = cardG
+					pn += 1
+				}
+			}
+			if openW {
+				let nIdx = cur - 1
+				if seenGen[nIdx] != gen {
+					seenGen[nIdx] = gen
+					heapPosGen[nIdx] = gen
+					heapPos[nIdx] = -1i32
+					gScore[nIdx] = cardG
+					parent[nIdx] = curI32
+					pendIdx[pn] = nIdx as I32
+					pendF[pn] = cardG + (dxW + dy0) as F64
+					pendG[pn] = cardG
+					pn += 1
+				} else if heapPos[nIdx] != -2i32 && cardG < gScore[nIdx] {
+					gScore[nIdx] = cardG
+					parent[nIdx] = curI32
+					pendIdx[pn] = nIdx as I32
+					pendF[pn] = cardG + (dxW + dy0) as F64
+					pendG[pn] = cardG
+					pn += 1
+				}
+			}
+			if openS {
+				if seenGen[sRow] != gen {
+					seenGen[sRow] = gen
+					heapPosGen[sRow] = gen
+					heapPos[sRow] = -1i32
+					gScore[sRow] = cardG
+					parent[sRow] = curI32
+					pendIdx[pn] = sRow as I32
+					pendF[pn] = cardG + (dx0 + dyS) as F64
+					pendG[pn] = cardG
+					pn += 1
+				} else if heapPos[sRow] != -2i32 && cardG < gScore[sRow] {
+					gScore[sRow] = cardG
+					parent[sRow] = curI32
+					pendIdx[pn] = sRow as I32
+					pendF[pn] = cardG + (dx0 + dyS) as F64
+					pendG[pn] = cardG
+					pn += 1
+				}
+			}
+			if openN {
+				if seenGen[nRow] != gen {
+					seenGen[nRow] = gen
+					heapPosGen[nRow] = gen
+					heapPos[nRow] = -1i32
+					gScore[nRow] = cardG
+					parent[nRow] = curI32
+					pendIdx[pn] = nRow as I32
+					pendF[pn] = cardG + (dx0 + dyN) as F64
+					pendG[pn] = cardG
+					pn += 1
+				} else if heapPos[nRow] != -2i32 && cardG < gScore[nRow] {
+					gScore[nRow] = cardG
+					parent[nRow] = curI32
+					pendIdx[pn] = nRow as I32
+					pendF[pn] = cardG + (dx0 + dyN) as F64
+					pendG[pn] = cardG
+					pn += 1
 				}
 			}
 		}
+
+		var k: I64 = 0
+		for k < pn {
+			let pNode = pendIdx[k]
+			let p64 = pNode as I64
+			var hi = heapPos[p64] as I64
+			if hi < 0 {
+				hi = heapLen
+				heapLen = hi + 1
+			}
+			let pfNew = pendF[k]
+			let pgNew = pendG[k]
+			for hi > 0 {
+				let p = hi - 1 >> 2
+				let pf = heapF[p]
+				if pfNew < pf || pfNew == pf && pgNew > heapG[p] {
+					let moved = heapIdx[p]
+					heapIdx[hi] = moved
+					heapF[hi] = pf
+					heapG[hi] = heapG[p]
+					heapPos[moved as I64] = hi as I32
+					hi = p
+				} else {
+					break
+				}
+			}
+			heapIdx[hi] = pNode
+			heapF[hi] = pfNew
+			heapG[hi] = pgNew
+			heapPos[p64] = hi as I32
+			k += 1
+		}
 	}
 
+	ws.heapLen = heapLen
 	ws.lastExpanded = expanded
-	false
+	-1
 }
 
 @NoGC
 @Inline
-fun Heuristic(a: GridPos, b: GridPos, allowDiagonal: Bool) -> F64 {
-	HeuristicXY(a.x, a.y, b.x, b.y, allowDiagonal)
+fun OctileD(dx: I32, dy: I32) -> F64 {
+	let lo = if dx < dy { dx } else { dy }
+	let hi = if dx > dy { dx } else { dy }
+	(hi - lo) as F64 + math.SQRT2 * lo as F64
 }
 
 @NoGC
 @Inline
-fun HeuristicXY(ax: I32, ay: I32, bx: I32, by: I32, allowDiagonal: Bool) -> F64 {
-	let dx = math.AbsI64(ax as I64 - bx as I64) as F64
-	let dy = math.AbsI64(ay as I64 - by as I64) as F64
-	if allowDiagonal {
-		let lo = if dx < dy { dx } else { dy }
-		let hi = if dx > dy { dx } else { dy }
-		hi - lo + math.SQRT2 * lo
-	} else {
-		dx + dy
-	}
+fun OctileXY(ax: I32, ay: I32, bx: I32, by: I32) -> F64 {
+	let dx = if ax >= bx { ax - bx } else { bx - ax }
+	let dy = if ay >= by { ay - by } else { by - ay }
+	let lo = if dx < dy { dx } else { dy }
+	let hi = if dx > dy { dx } else { dy }
+	(hi - lo) as F64 + math.SQRT2 * lo as F64
 }
 
-fun ReconstructPath(map: GridMap, parent: List[I32], goalIdx: I64, var out: List[GridPos]) {
-	out.Clear()
-	var cur = goalIdx
-	for cur >= 0 {
-		out.Push(map.PosOf(cur))
-		cur = parent[cur] as I64
-	}
-	ReversePositions(var out)
+@NoGC
+@Inline
+fun ManhattanXY(ax: I32, ay: I32, bx: I32, by: I32) -> F64 {
+	let dx = if ax >= bx { ax - bx } else { bx - ax }
+	let dy = if ay >= by { ay - by } else { by - ay }
+	(dx + dy) as F64
 }
