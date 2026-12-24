@@ -1,0 +1,111 @@
+//! Example: grid A*, Dijkstra, Jump Point Search, Flow Field, and LOS smoothing.
+
+import core.math
+import pathfinding
+
+fun BuildArena() -> Result[pathfinding.GridMap, pathfinding.PathError] {
+	var map = try pathfinding.GridMap.New(16i32, 12i32)
+
+	// Add a vertical barrier wall with a doorway near the bottom.
+	map.SetBlockedRect(6i32, 0i32, 6i32, 7i32, true)
+	map.SetBlockedRect(10i32, 4i32, 10i32, 11i32, true)
+
+	// Add a muddy patch near the doorway so cost-aware A* routes carefully.
+	var y: I32 = 8i32
+	for y <= 9i32 {
+		var x: I32 = 5i32
+		for x <= 7i32 {
+			try map.TrySetCost(x, y, 4.0)
+			x += 1i32
+		}
+		y += 1i32
+	}
+	.Ok(map)
+}
+
+fun RunPathfinding() -> Result[String, pathfinding.PathError] {
+	let weighted = try BuildArena()
+	let opts = pathfinding.PathOptions.Default()
+	var ws = pathfinding.PathWorkspace.WithCapacity(16i32, 12i32)
+
+	let start = pathfinding.GridPos.New(1i32, 2i32)
+	let goal = pathfinding.GridPos.New(14i32, 9i32)
+
+	// A* on weighted map.
+	let astarPath = match pathfinding.FindAStar(weighted, start, goal, opts, var ws) {
+		.Some(p) => p
+		.None => {
+			return .Err(pathfinding.PathError.New(.InvalidGrid, "A* found no path"))
+		}
+	}
+	let astarExpanded = ws.LastExpanded()
+	let astarCost = pathfinding.PathCost(weighted, astarPath)
+	if !pathfinding.ValidatePath(weighted, astarPath, opts) {
+		return .Err(pathfinding.PathError.New(.InvalidGrid, "A* path failed validation"))
+	}
+
+	// Dijkstra must match A*'s optimal cost on the same map.
+	let dijkPath = match pathfinding.FindDijkstra(weighted, start, goal, opts, var ws) {
+		.Some(p) => p
+		.None => {
+			return .Err(pathfinding.PathError.New(.InvalidGrid, "Dijkstra found no path"))
+		}
+	}
+	let dijkExpanded = ws.LastExpanded()
+	let dijkCost = pathfinding.PathCost(weighted, dijkPath)
+	if math.Abs(astarCost - dijkCost) > 1.0e-9 {
+		return .Err(pathfinding.PathError.New(.InvalidGrid, "A* and Dijkstra costs diverged"))
+	}
+
+	// Line-of-sight smoothing shortens waypoint count on an open uniform arena.
+	var uniform = try pathfinding.GridMap.New(16i32, 12i32)
+	uniform.SetBlockedRect(6i32, 0i32, 6i32, 7i32, true)
+	uniform.SetBlockedRect(10i32, 4i32, 10i32, 11i32, true)
+
+	let jpsPath = match pathfinding.FindJps(uniform, start, goal, opts, var ws) {
+		.Some(p) => p
+		.None => {
+			return .Err(pathfinding.PathError.New(.InvalidGrid, "JPS found no path"))
+		}
+	}
+	if !pathfinding.ValidatePath(uniform, jpsPath, opts) {
+		return .Err(pathfinding.PathError.New(.InvalidGrid, "JPS path failed validation"))
+	}
+
+	let smoothed = pathfinding.SmoothPathWithOptions(uniform, jpsPath, opts)
+	if smoothed.Len() > jpsPath.Len() {
+		return .Err(pathfinding.PathError.New(.InvalidGrid, "smoothing increased waypoint count"))
+	}
+	var k = 0
+	for k + 1 < smoothed.Len() {
+		if !pathfinding.HasLineOfSight(uniform, smoothed[k], smoothed[k + 1], opts.allowCornerCutting) {
+			return .Err(pathfinding.PathError.New(.InvalidGrid, "smoothed segment blocked"))
+		}
+		k += 1
+	}
+
+	// Flow field traces from start to goal.
+	let field = pathfinding.BuildFlowField(uniform, goal, opts)
+	if !field.IsReachable(start.x, start.y) {
+		return .Err(pathfinding.PathError.New(.InvalidGrid, "flow field goal unreachable"))
+	}
+	let traced = field.TracePath(start, 128)
+	if traced.Len() == 0 || !traced[traced.Len() - 1].Equals(goal) {
+		return .Err(pathfinding.PathError.New(.InvalidGrid, "flow field trace did not reach goal"))
+	}
+
+	.Ok("grid_astar ok: astar_steps=${astarPath.Len()} astar_exp=${astarExpanded} dijk_exp=${dijkExpanded} cost=${astarCost} jps_steps=${jpsPath.Len()} smooth=${smoothed.Len()} flow_steps=${traced.Len()}")
+}
+
+pub fun Main() -> I64 {
+	match RunPathfinding() {
+		.Ok(summary) => {
+			Println(summary)
+			0
+		}
+		.Err(e) => {
+			Println("grid_astar error: " + e.ToString())
+			1
+		}
+	}
+}

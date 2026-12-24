@@ -1,6 +1,6 @@
 [package]
 name = "pathfinding"
-version = "0.1.1"
+version = "0.1.2"
 entry = "src"
 lin = ">=0.21.0"
 description = "Pure-Lin zero-dependency 2D grid pathfinding: Dijkstra, A*, Jump Point Search (JPS), Flow Field, and line-of-sight path smoothing with reusable workspaces."
