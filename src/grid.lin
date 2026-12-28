@@ -95,13 +95,17 @@ def GridMap {
 	@NoGC
 	@Inline
 	pub fun IsBlocked(self, x: I32, y: I32) -> Bool {
-		if x < 0 || y < 0 || x >= self.width || y >= self.height { return true }
+		if x < 0 || y < 0 || x >= self.width || y >= self.height {
+			return true
+		}
 		self.blocked[y as I64 * self.width as I64 + x as I64] != 0u8
 	}
 
 	/// Sets obstacle state for `(x, y)`. Out-of-bounds coordinates are safely ignored.
 	pub fun SetBlocked(var self, x: I32, y: I32, blocked: Bool) {
-		if !self.InBounds(x, y) { return }
+		if !self.InBounds(x, y) {
+			return
+		}
 		let idx = self.Index(x, y)
 		self.blocked[idx] = if blocked { 1u8 } else { 0u8 }
 	}
@@ -150,8 +154,12 @@ def GridMap {
 	/// Sets traversal cost multiplier for `(x, y)` (must be finite and `> 0.0`).
 	/// Out-of-bounds or invalid cost values are safely ignored.
 	pub fun SetCost(var self, x: I32, y: I32, cost: F64) {
-		if !self.InBounds(x, y) { return }
-		if !math.IsFinite(cost) || cost <= 0.0 { return }
+		if !self.InBounds(x, y) {
+			return
+		}
+		if !math.IsFinite(cost) || cost <= 0.0 {
+			return
+		}
 		self.ApplyCost(self.Index(x, y), cost)
 	}
 
@@ -169,7 +177,9 @@ def GridMap {
 
 	fun ApplyCost(var self, idx: I64, cost: F64) {
 		let old = self.costs[idx]
-		if old == cost { return }
+		if old == cost {
+			return
+		}
 		if old == 1.0 && cost != 1.0 {
 			self.nonUnitCostCount += 1
 		} else if old != 1.0 && cost == 1.0 {
@@ -197,7 +207,9 @@ def GridMap {
 	@NoGC
 	@Inline
 	pub fun CostAt(self, x: I32, y: I32) -> F64 {
-		if !self.InBounds(x, y) { return PosInf() }
+		if !self.InBounds(x, y) {
+			return PosInf()
+		}
 		self.costs[y as I64 * self.width as I64 + x as I64]
 	}
 
@@ -224,9 +236,13 @@ def GridMap {
 	pub fun CanStep(self, x: I32, y: I32, dx: I32, dy: I32, allowCornerCutting: Bool) -> Bool {
 		let nx = x + dx
 		let ny = y + dy
-		if self.IsBlocked(nx, ny) { return false }
+		if self.IsBlocked(nx, ny) {
+			return false
+		}
 		if dx != 0 && dy != 0 && !allowCornerCutting {
-			if self.IsBlocked(x + dx, y) || self.IsBlocked(x, y + dy) { return false }
+			if self.IsBlocked(x + dx, y) || self.IsBlocked(x, y + dy) {
+				return false
+			}
 		}
 		true
 	}
@@ -255,8 +271,12 @@ pub fun ManhattanDistance(a: GridPos, b: GridPos) -> F64 {
 /// Computes the exact traversal cost along a cell-by-cell path (or `+Inf` if invalid).
 pub fun PathCost(map: GridMap, path: List[GridPos]) -> F64 {
 	let n = path.Len()
-	if n == 0 { return PosInf() }
-	if map.IsBlocked(path[0].x, path[0].y) { return PosInf() }
+	if n == 0 {
+		return PosInf()
+	}
+	if map.IsBlocked(path[0].x, path[0].y) {
+		return PosInf()
+	}
 	var total: F64 = 0.0
 	var i: I64 = 1
 	for i < n {
@@ -264,11 +284,19 @@ pub fun PathCost(map: GridMap, path: List[GridPos]) -> F64 {
 		let cur = path[i]
 		let dx = cur.x as I64 - prev.x as I64
 		let dy = cur.y as I64 - prev.y as I64
-		if map.IsBlocked(cur.x, cur.y) { return PosInf() }
+		if map.IsBlocked(cur.x, cur.y) {
+			return PosInf()
+		}
 		let adx = math.AbsI64(dx)
 		let ady = math.AbsI64(dy)
-		if adx > 1 || ady > 1 || adx == 0 && ady == 0 { return PosInf() }
-		let stepLen = if adx != 0 && ady != 0 { math.SQRT2 } else { 1.0 }
+		if adx > 1 || ady > 1 || (adx == 0 && ady == 0) {
+			return PosInf()
+		}
+		let stepLen = if adx != 0 && ady != 0 {
+			math.SQRT2
+		} else {
+			1.0
+		}
 		total += stepLen * map.CostAt(cur.x, cur.y)
 		i += 1
 	}
@@ -278,8 +306,12 @@ pub fun PathCost(map: GridMap, path: List[GridPos]) -> F64 {
 /// Verifies every consecutive pair in `path` is in-bounds, walkable, adjacent, and respects `opts`.
 pub fun ValidatePath(map: GridMap, path: List[GridPos], opts: PathOptions) -> Bool {
 	let n = path.Len()
-	if n == 0 { return false }
-	if map.IsBlocked(path[0].x, path[0].y) { return false }
+	if n == 0 {
+		return false
+	}
+	if map.IsBlocked(path[0].x, path[0].y) {
+		return false
+	}
 	var i: I64 = 1
 	for i < n {
 		let prev = path[i - 1]
@@ -288,8 +320,12 @@ pub fun ValidatePath(map: GridMap, path: List[GridPos], opts: PathOptions) -> Bo
 		let dy = cur.y - prev.y
 		let adx = math.AbsI64(dx as I64)
 		let ady = math.AbsI64(dy as I64)
-		if adx > 1 || ady > 1 || adx == 0 && ady == 0 { return false }
-		if adx != 0 && ady != 0 && !opts.allowDiagonal { return false }
+		if adx > 1 || ady > 1 || (adx == 0 && ady == 0) {
+			return false
+		}
+		if adx != 0 && ady != 0 && !opts.allowDiagonal {
+			return false
+		}
 		if !map.CanStep(prev.x, prev.y, dx, dy, opts.allowCornerCutting) {
 			return false
 		}

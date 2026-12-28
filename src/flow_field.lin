@@ -15,7 +15,11 @@ pub struct FlowField {
 def FlowField {
 	/// Creates an empty unreachable flow field sized for `width x height`.
 	pub fun New(width: I32, height: I32, goal: GridPos) -> FlowField {
-		let total = if width > 0 && height > 0 { width as I64 * height as I64 } else { 0 }
+		let total = if width > 0 && height > 0 {
+			width as I64 * height as I64
+		} else {
+			0
+		}
 		let inf = PosInf()
 		let dist = List[F64].WithCapacity(total)
 		let dirX = List[I8].WithCapacity(total)
@@ -62,7 +66,9 @@ def FlowField {
 	@NoGC
 	@Inline
 	pub fun DistanceAt(self, x: I32, y: I32) -> F64 {
-		if x < 0 || y < 0 || x >= self.width || y >= self.height { return PosInf() }
+		if x < 0 || y < 0 || x >= self.width || y >= self.height {
+			return PosInf()
+		}
 		self.dist[y as I64 * self.width as I64 + x as I64]
 	}
 
@@ -88,14 +94,18 @@ def FlowField {
 	/// Follows the direction field from `start` toward `goal`, stopping on arrival,
 	/// unreachable cell, or `maxSteps`.
 	pub fun TracePath(self, start: GridPos, maxSteps: I64) -> List[GridPos] {
-		var path: List[GridPos] = []
-		if !self.IsReachable(start.x, start.y) { return path }
+		let path: List[GridPos] = []
+		if !self.IsReachable(start.x, start.y) {
+			return path
+		}
 		var cur = start
 		path.Push(cur)
 		var steps: I64 = 0
 		for !cur.Equals(self.goal) && steps < maxSteps {
 			let d = self.DirectionAt(cur.x, cur.y)
-			if d.x == 0 && d.y == 0 { break }
+			if d.x == 0 && d.y == 0 {
+				break
+			}
 			cur = GridPos{ x: cur.x + d.x; y: cur.y + d.y }
 			path.Push(cur)
 			steps += 1
@@ -113,7 +123,13 @@ pub fun BuildFlowField(map: GridMap, goal: GridPos, opts: PathOptions) -> FlowFi
 }
 
 /// Rebuilds `field` in place reusing `ws` buffers.
-pub fun BuildFlowFieldInto(map: GridMap, goal: GridPos, opts: PathOptions, var ws: PathWorkspace, var field: FlowField) {
+pub fun BuildFlowFieldInto(
+	map: GridMap,
+	goal: GridPos,
+	opts: PathOptions,
+	var ws: PathWorkspace,
+	var field: FlowField,
+) {
 	let w = map.Width()
 	let h = map.Height()
 	let w64 = w as I64
@@ -146,7 +162,11 @@ pub fun BuildFlowFieldInto(map: GridMap, goal: GridPos, opts: PathOptions, var w
 	let goalIdx = goal.y as I64 * w64 + goal.x as I64
 	let allowDiag = opts.allowDiagonal
 	let allowCut = opts.allowCornerCutting
-	let limit = if opts.maxNodesExpanded > 0 { opts.maxNodesExpanded } else { 0 }
+	let limit = if opts.maxNodesExpanded > 0 {
+		opts.maxNodesExpanded
+	} else {
+		0
+	}
 	let sqrt2 = math.SQRT2
 	let blocked = map.blocked
 	let costs = map.costs
@@ -166,7 +186,9 @@ pub fun BuildFlowFieldInto(map: GridMap, goal: GridPos, opts: PathOptions, var w
 	for !ws.HeapEmpty() {
 		let curI32 = ws.HeapPop()
 		let cur = curI32 as I64
-		if closedGen[cur] == gen { continue }
+		if closedGen[cur] == gen {
+			continue
+		}
 		if expanded >= limit {
 			ws.lastExpanded = expanded
 			ws.lastLimitExceeded = true
@@ -236,7 +258,7 @@ pub fun BuildFlowFieldInto(map: GridMap, goal: GridPos, opts: PathOptions, var w
 			}
 		}
 		if allowDiag {
-			if hasE && hasS && (allowCut || openE && openS) {
+			if hasE && hasS && (allowCut || (openE && openS)) {
 				let pIdx = cur + w64 + 1
 				if blocked[pIdx] == 0u8 && closedGen[pIdx] != gen && diagCost < dist[pIdx] {
 					dist[pIdx] = diagCost
@@ -247,7 +269,7 @@ pub fun BuildFlowFieldInto(map: GridMap, goal: GridPos, opts: PathOptions, var w
 					ws.HeapPush(pIdx as I32, diagCost, diagCost)
 				}
 			}
-			if hasE && hasN && (allowCut || openE && openN) {
+			if hasE && hasN && (allowCut || (openE && openN)) {
 				let pIdx = cur - w64 + 1
 				if blocked[pIdx] == 0u8 && closedGen[pIdx] != gen && diagCost < dist[pIdx] {
 					dist[pIdx] = diagCost
@@ -258,7 +280,7 @@ pub fun BuildFlowFieldInto(map: GridMap, goal: GridPos, opts: PathOptions, var w
 					ws.HeapPush(pIdx as I32, diagCost, diagCost)
 				}
 			}
-			if hasW && hasS && (allowCut || openW && openS) {
+			if hasW && hasS && (allowCut || (openW && openS)) {
 				let pIdx = cur + w64 - 1
 				if blocked[pIdx] == 0u8 && closedGen[pIdx] != gen && diagCost < dist[pIdx] {
 					dist[pIdx] = diagCost
@@ -269,7 +291,7 @@ pub fun BuildFlowFieldInto(map: GridMap, goal: GridPos, opts: PathOptions, var w
 					ws.HeapPush(pIdx as I32, diagCost, diagCost)
 				}
 			}
-			if hasW && hasN && (allowCut || openW && openN) {
+			if hasW && hasN && (allowCut || (openW && openN)) {
 				let pIdx = cur - w64 - 1
 				if blocked[pIdx] == 0u8 && closedGen[pIdx] != gen && diagCost < dist[pIdx] {
 					dist[pIdx] = diagCost

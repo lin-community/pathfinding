@@ -17,7 +17,11 @@ fun BenchBuildMaze(size: I32, variant: I32) -> GridMap {
 	for col < size - 4i32 {
 		var y: I32 = 0i32
 		for y < size {
-			let gap = if flip { y >= 4i32 && y <= 14i32 } else { y >= size - 15i32 && y <= size - 5i32 }
+			let gap = if flip {
+				y >= 4i32 && y <= 14i32
+			} else {
+				y >= size - 15i32 && y <= size - 5i32
+			}
 			if !gap {
 				map.SetBlocked(col, y, true)
 			}
@@ -39,12 +43,16 @@ fun BenchAStar256(b: ^testing.Bench) {
 	let ws = box PathWorkspace.WithCapacity(256i32, 256i32)
 	let out = box List[GridPos].New()
 	let flip = box (0 as I64)
-	b.Iter(() => {
+	b.Iter { =>
 		*flip = 1 - *flip
 		let map = if *flip == 0 { mapA } else { mapB }
 		let ok = FindAStarInto(map, start, goal, opts, var *ws, var *out)
-		b.Keep(if ok { (*out).Len() + (*ws).LastExpanded() } else { 0 })
-	})
+		b.Keep(if ok {
+			(*out).Len() + (*ws).LastExpanded()
+		} else {
+			0
+		})
+	}
 }
 
 @Bench
@@ -57,12 +65,16 @@ fun BenchJps256(b: ^testing.Bench) {
 	let ws = box PathWorkspace.WithCapacity(256i32, 256i32)
 	let out = box List[GridPos].New()
 	let flip = box (0 as I64)
-	b.Iter(() => {
+	b.Iter { =>
 		*flip = 1 - *flip
 		let map = if *flip == 0 { mapA } else { mapB }
 		let ok = FindJpsInto(map, start, goal, opts, var *ws, var *out)
-		b.Keep(if ok { (*out).Len() + (*ws).LastExpanded() } else { 0 })
-	})
+		b.Keep(if ok {
+			(*out).Len() + (*ws).LastExpanded()
+		} else {
+			0
+		})
+	}
 }
 
 @Bench
@@ -75,13 +87,13 @@ fun BenchFlowField128(b: ^testing.Bench) {
 	let ws = box PathWorkspace.WithCapacity(128i32, 128i32)
 	let field = box FlowField.New(128i32, 128i32, goalA)
 	let flip = box (0 as I64)
-	b.Iter(() => {
+	b.Iter { =>
 		*flip = 1 - *flip
 		let map = if *flip == 0 { mapA } else { mapB }
 		let goal = if *flip == 0 { goalA } else { goalB }
 		BuildFlowFieldInto(map, goal, opts, var *ws, var *field)
 		b.Keep((*field).DistanceAt(2i32, 2i32))
-	})
+	}
 }
 
 @Bench
@@ -98,10 +110,10 @@ fun BenchSmoothPath(b: ^testing.Bench) {
 		.None => panic "bench smooth setup B failed"
 	}
 	let flip = box (0 as I64)
-	b.Iter(() => {
+	b.Iter { =>
 		*flip = 1 - *flip
 		let raw = if *flip == 0 { rawA } else { rawB }
 		let smoothed = SmoothPath(map, raw)
 		b.Keep(smoothed.Len())
-	})
+	}
 }

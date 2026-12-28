@@ -35,7 +35,9 @@ def PathError {
 
 	/// Formats the error as `"pathfinding: <Kind>: <message>"`.
 	pub fun ToString(self) -> String {
-		if self.message.Len() == 0 { return "pathfinding: " + self.kind.ToString() }
+		if self.message.Len() == 0 {
+			return "pathfinding: " + self.kind.ToString()
+		}
 		"pathfinding: " + self.kind.ToString() + ": " + self.message
 	}
 }
@@ -145,7 +147,9 @@ def PathWorkspace {
 
 	/// Ensures internal arrays hold at least `cellCount` entries.
 	pub fun EnsureCapacity(var self, cellCount: I64) {
-		if cellCount <= 0 { return }
+		if cellCount <= 0 {
+			return
+		}
 		if self.gScore.Len() < cellCount {
 			self.gScore.Reserve(cellCount)
 			self.parent.Reserve(cellCount)
@@ -168,7 +172,9 @@ def PathWorkspace {
 
 	/// Ensures the priority-queue backing arrays can hold `cellCount` unique indexed entries without allocating.
 	fun EnsureHeapCapacity(var self, cellCount: I64) {
-		if cellCount <= 0 { return }
+		if cellCount <= 0 {
+			return
+		}
 		if self.heapIdx.Len() < cellCount {
 			self.heapIdx.Reserve(cellCount)
 			self.heapF.Reserve(cellCount)
@@ -247,7 +253,7 @@ def PathWorkspace {
 				let pos = heapPos[idx64] as I64
 				let oldF = heapF[pos]
 				let oldG = heapG[pos]
-				if f < oldF || f == oldF && g > oldG {
+				if f < oldF || (f == oldF && g > oldG) {
 					HeapSiftUp4Tracked(heapIdx, heapF, heapG, heapPos, pos, idx, f, g)
 				} else {
 					HeapSiftDown4Tracked(heapIdx, heapF, heapG, heapPos, pos, self.heapLen, idx, f, g)
@@ -288,7 +294,9 @@ def PathWorkspace {
 	@NoGC
 	pub fun HeapPop(var self) -> I32 {
 		let n = self.heapLen
-		if n == 0 { return -1i32 }
+		if n == 0 {
+			return -1i32
+		}
 		let heapIdx = self.heapIdx
 		let heapF = self.heapF
 		let heapG = self.heapG
@@ -304,7 +312,9 @@ def PathWorkspace {
 			if top >= 0i32 && top64 < posLen {
 				heapPosGen[top64] = 0u32
 			}
-			if last == 0 { return top }
+			if last == 0 {
+				return top
+			}
 			let moveIdx = heapIdx[last]
 			let moveF = heapF[last]
 			let moveG = heapG[last]
@@ -312,7 +322,9 @@ def PathWorkspace {
 			return top
 		}
 
-		if last == 0 { return top }
+		if last == 0 {
+			return top
+		}
 		let moveIdx = heapIdx[last]
 		let moveF = heapF[last]
 		let moveG = heapG[last]
@@ -330,12 +342,21 @@ def PathWorkspace {
 
 @NoGC
 @Inline
-fun HeapSiftUp4Tracked(heapIdx: List[I32], heapF: List[F64], heapG: List[F64], heapPos: List[I32], startPos: I64, idx: I32, f: F64, g: F64) {
+fun HeapSiftUp4Tracked(
+	heapIdx: List[I32],
+	heapF: List[F64],
+	heapG: List[F64],
+	heapPos: List[I32],
+	startPos: I64,
+	idx: I32,
+	f: F64,
+	g: F64,
+) {
 	var i = startPos
 	for i > 0 {
-		let p = i - 1 >> 2
+		let p = (i - 1) >> 2
 		let pf = heapF[p]
-		if f < pf || f == pf && g > heapG[p] {
+		if f < pf || (f == pf && g > heapG[p]) {
 			let moved = heapIdx[p]
 			heapIdx[i] = moved
 			heapF[i] = pf
@@ -354,29 +375,41 @@ fun HeapSiftUp4Tracked(heapIdx: List[I32], heapF: List[F64], heapG: List[F64], h
 
 @NoGC
 @Inline
-fun HeapSiftDown4Tracked(heapIdx: List[I32], heapF: List[F64], heapG: List[F64], heapPos: List[I32], startPos: I64, last: I64, moveIdx: I32, moveF: F64, moveG: F64) {
+fun HeapSiftDown4Tracked(
+	heapIdx: List[I32],
+	heapF: List[F64],
+	heapG: List[F64],
+	heapPos: List[I32],
+	startPos: I64,
+	last: I64,
+	moveIdx: I32,
+	moveF: F64,
+	moveG: F64,
+) {
 	var i = startPos
 	for true {
 		let c0 = (i << 2) + 1
-		if c0 >= last { break }
+		if c0 >= last {
+			break
+		}
 		var best = c0
 		var bestF = heapF[c0]
 		if c0 + 3 < last {
 			let c1 = c0 + 1
 			let f1 = heapF[c1]
-			if f1 < bestF || f1 == bestF && heapG[c1] > heapG[best] {
+			if f1 < bestF || (f1 == bestF && heapG[c1] > heapG[best]) {
 				best = c1
 				bestF = f1
 			}
 			let c2 = c0 + 2
 			let f2 = heapF[c2]
-			if f2 < bestF || f2 == bestF && heapG[c2] > heapG[best] {
+			if f2 < bestF || (f2 == bestF && heapG[c2] > heapG[best]) {
 				best = c2
 				bestF = f2
 			}
 			let c3 = c0 + 3
 			let f3 = heapF[c3]
-			if f3 < bestF || f3 == bestF && heapG[c3] > heapG[best] {
+			if f3 < bestF || (f3 == bestF && heapG[c3] > heapG[best]) {
 				best = c3
 				bestF = f3
 			}
@@ -384,14 +417,14 @@ fun HeapSiftDown4Tracked(heapIdx: List[I32], heapF: List[F64], heapG: List[F64],
 			var c = c0 + 1
 			for c < last {
 				let cf = heapF[c]
-				if cf < bestF || cf == bestF && heapG[c] > heapG[best] {
+				if cf < bestF || (cf == bestF && heapG[c] > heapG[best]) {
 					best = c
 					bestF = cf
 				}
 				c += 1
 			}
 		}
-		if bestF < moveF || bestF == moveF && heapG[best] > moveG {
+		if bestF < moveF || (bestF == moveF && heapG[best] > moveG) {
 			let moved = heapIdx[best]
 			heapIdx[i] = moved
 			heapF[i] = bestF
@@ -410,12 +443,20 @@ fun HeapSiftDown4Tracked(heapIdx: List[I32], heapF: List[F64], heapG: List[F64],
 
 @NoGC
 @Inline
-fun HeapSiftUp4Untracked(heapIdx: List[I32], heapF: List[F64], heapG: List[F64], startPos: I64, idx: I32, f: F64, g: F64) {
+fun HeapSiftUp4Untracked(
+	heapIdx: List[I32],
+	heapF: List[F64],
+	heapG: List[F64],
+	startPos: I64,
+	idx: I32,
+	f: F64,
+	g: F64,
+) {
 	var i = startPos
 	for i > 0 {
-		let p = i - 1 >> 2
+		let p = (i - 1) >> 2
 		let pf = heapF[p]
-		if f < pf || f == pf && g > heapG[p] {
+		if f < pf || (f == pf && g > heapG[p]) {
 			heapIdx[i] = heapIdx[p]
 			heapF[i] = pf
 			heapG[i] = heapG[p]
@@ -431,24 +472,35 @@ fun HeapSiftUp4Untracked(heapIdx: List[I32], heapF: List[F64], heapG: List[F64],
 
 @NoGC
 @Inline
-fun HeapSiftDown4Untracked(heapIdx: List[I32], heapF: List[F64], heapG: List[F64], startPos: I64, last: I64, moveIdx: I32, moveF: F64, moveG: F64) {
+fun HeapSiftDown4Untracked(
+	heapIdx: List[I32],
+	heapF: List[F64],
+	heapG: List[F64],
+	startPos: I64,
+	last: I64,
+	moveIdx: I32,
+	moveF: F64,
+	moveG: F64,
+) {
 	var i = startPos
 	for true {
 		let c0 = (i << 2) + 1
-		if c0 >= last { break }
+		if c0 >= last {
+			break
+		}
 		var best = c0
 		var bestF = heapF[c0]
 		var c = c0 + 1
 		let limit = if c0 + 4 < last { c0 + 4 } else { last }
 		for c < limit {
 			let cf = heapF[c]
-			if cf < bestF || cf == bestF && heapG[c] > heapG[best] {
+			if cf < bestF || (cf == bestF && heapG[c] > heapG[best]) {
 				best = c
 				bestF = cf
 			}
 			c += 1
 		}
-		if bestF < moveF || bestF == moveF && heapG[best] > moveG {
+		if bestF < moveF || (bestF == moveF && heapG[best] > moveG) {
 			heapIdx[i] = heapIdx[best]
 			heapF[i] = bestF
 			heapG[i] = heapG[best]

@@ -5,14 +5,29 @@ import core.math
 /// Finds a shortest path using A* with an admissible octile/Manhattan heuristic scaled by `map.MinCost()`.
 ///
 /// Returns `.None` when start or goal is out of bounds / blocked, unreachable, or `maxNodesExpanded` is hit.
-pub fun FindAStar(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, var ws: PathWorkspace) -> ?List[GridPos] {
+pub fun FindAStar(
+	map: GridMap,
+	start: GridPos,
+	goal: GridPos,
+	opts: PathOptions,
+	var ws: PathWorkspace,
+) -> ?List[GridPos] {
 	var out: List[GridPos] = []
-	if FindAStarInto(map, start, goal, opts, var ws, var out) { return .Some(out) }
+	if FindAStarInto(map, start, goal, opts, var ws, var out) {
+		return .Some(out)
+	}
 	.None
 }
 
 /// Zero-overhead variant of `FindAStar` writing the resulting path into caller-owned `out`.
-pub fun FindAStarInto(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, var ws: PathWorkspace, var out: List[GridPos]) -> Bool {
+pub fun FindAStarInto(
+	map: GridMap,
+	start: GridPos,
+	goal: GridPos,
+	opts: PathOptions,
+	var ws: PathWorkspace,
+	var out: List[GridPos],
+) -> Bool {
 	if map.IsUniform() {
 		out.Clear()
 		if map.IsBlocked(start.x, start.y) || map.IsBlocked(goal.x, goal.y) {
@@ -44,7 +59,13 @@ pub fun FindAStarInto(map: GridMap, start: GridPos, goal: GridPos, opts: PathOpt
 /// Finds a shortest path using Dijkstra's algorithm (`h = 0`).
 ///
 /// Returns `.None` when start or goal is out of bounds / blocked, unreachable, or `maxNodesExpanded` is hit.
-pub fun FindDijkstra(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, var ws: PathWorkspace) -> ?List[GridPos] {
+pub fun FindDijkstra(
+	map: GridMap,
+	start: GridPos,
+	goal: GridPos,
+	opts: PathOptions,
+	var ws: PathWorkspace,
+) -> ?List[GridPos] {
 	var out: List[GridPos] = []
 	if FindDijkstraInto(map, start, goal, opts, var ws, var out) {
 		return .Some(out)
@@ -53,7 +74,14 @@ pub fun FindDijkstra(map: GridMap, start: GridPos, goal: GridPos, opts: PathOpti
 }
 
 /// Zero-overhead variant of `FindDijkstra` writing the resulting path into caller-owned `out`.
-pub fun FindDijkstraInto(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, var ws: PathWorkspace, var out: List[GridPos]) -> Bool {
+pub fun FindDijkstraInto(
+	map: GridMap,
+	start: GridPos,
+	goal: GridPos,
+	opts: PathOptions,
+	var ws: PathWorkspace,
+	var out: List[GridPos],
+) -> Bool {
 	FindGuidedInto(map, start, goal, opts, false, var ws, var out)
 }
 
@@ -63,11 +91,18 @@ pub fun FindDijkstraInto(map: GridMap, start: GridPos, goal: GridPos, opts: Path
 /// Caller must have validated start/goal and invoked `ws.BeginSearch(total)` and `ws.EnsureHeapCapacity(total)`.
 /// Returns the goal flat index on success, or `-1` when unreachable or limited.
 @NoGC
-fun FindAStarUniformInto(map: GridMap, start: GridPos, goal: GridPos, opts: PathOptions, gen: U32, var ws: PathWorkspace) -> I64 {
+fun FindAStarUniformInto(
+	map: GridMap,
+	start: GridPos,
+	goal: GridPos,
+	opts: PathOptions,
+	gen: U32,
+	var ws: PathWorkspace,
+) -> I64 {
 	let w = map.width
 	let h = map.height
 	let w64 = w as I64
-	let isPow2 = w64 > 0 && w64 & w64 - 1 == 0
+	let isPow2 = w64 > 0 && (w64 & w64 - 1) == 0
 	var wShift: I64 = 0
 	if isPow2 {
 		var tmp = w64
@@ -80,7 +115,11 @@ fun FindAStarUniformInto(map: GridMap, start: GridPos, goal: GridPos, opts: Path
 
 	let startIdx = start.y as I64 * w64 + start.x as I64
 	let goalIdx = goal.y as I64 * w64 + goal.x as I64
-	let limit = if opts.maxNodesExpanded > 0 { opts.maxNodesExpanded } else { 0 }
+	let limit = if opts.maxNodesExpanded > 0 {
+		opts.maxNodesExpanded
+	} else {
+		0
+	}
 	let sqrt2 = math.SQRT2
 	let allowDiag = opts.allowDiagonal
 	let allowCut = opts.allowCornerCutting
@@ -99,7 +138,11 @@ fun FindAStarUniformInto(map: GridMap, start: GridPos, goal: GridPos, opts: Path
 	gScore[startIdx] = 0.0
 	parent[startIdx] = -1i32
 	seenGen[startIdx] = gen
-	let h0 = if allowDiag { OctileXY(start.x, start.y, gx, gy) } else { ManhattanXY(start.x, start.y, gx, gy) }
+	let h0 = if allowDiag {
+		OctileXY(start.x, start.y, gx, gy)
+	} else {
+		ManhattanXY(start.x, start.y, gx, gy)
+	}
 	heapIdx[0] = startIdx as I32
 	heapF[0] = h0
 	heapG[0] = 0.0
@@ -125,22 +168,24 @@ fun FindAStarUniformInto(map: GridMap, start: GridPos, goal: GridPos, opts: Path
 			var hi: I64 = 0
 			for true {
 				let c0 = (hi << 2) + 1
-				if c0 >= last { break }
+				if c0 >= last {
+					break
+				}
 				var best = c0
 				var bestF = heapF[c0]
 				if c0 + 3 < last {
 					let f1 = heapF[c0 + 1]
-					if f1 < bestF || f1 == bestF && heapG[c0 + 1] > heapG[best] {
+					if f1 < bestF || (f1 == bestF && heapG[c0 + 1] > heapG[best]) {
 						best = c0 + 1
 						bestF = f1
 					}
 					let f2 = heapF[c0 + 2]
-					if f2 < bestF || f2 == bestF && heapG[c0 + 2] > heapG[best] {
+					if f2 < bestF || (f2 == bestF && heapG[c0 + 2] > heapG[best]) {
 						best = c0 + 2
 						bestF = f2
 					}
 					let f3 = heapF[c0 + 3]
-					if f3 < bestF || f3 == bestF && heapG[c0 + 3] > heapG[best] {
+					if f3 < bestF || (f3 == bestF && heapG[c0 + 3] > heapG[best]) {
 						best = c0 + 3
 						bestF = f3
 					}
@@ -148,14 +193,14 @@ fun FindAStarUniformInto(map: GridMap, start: GridPos, goal: GridPos, opts: Path
 					var c = c0 + 1
 					for c < last {
 						let cf = heapF[c]
-						if cf < bestF || cf == bestF && heapG[c] > heapG[best] {
+						if cf < bestF || (cf == bestF && heapG[c] > heapG[best]) {
 							best = c
 							bestF = cf
 						}
 						c += 1
 					}
 				}
-				if bestF < moveF || bestF == moveF && heapG[best] > moveG {
+				if bestF < moveF || (bestF == moveF && heapG[best] > moveG) {
 					let moved = heapIdx[best]
 					heapIdx[hi] = moved
 					heapF[hi] = bestF
@@ -211,10 +256,26 @@ fun FindAStarUniformInto(map: GridMap, start: GridPos, goal: GridPos, opts: Path
 		let openN = hasN && blocked[nRow] == 0u8
 		let dx0 = if cx >= gx { cx - gx } else { gx - cx }
 		let dy0 = if cy >= gy { cy - gy } else { gy - cy }
-		let dxE = if cx + 1i32 >= gx { cx + 1i32 - gx } else { gx - cx - 1i32 }
-		let dxW = if cx - 1i32 >= gx { cx - 1i32 - gx } else { gx - cx + 1i32 }
-		let dyS = if cy + 1i32 >= gy { cy + 1i32 - gy } else { gy - cy - 1i32 }
-		let dyN = if cy - 1i32 >= gy { cy - 1i32 - gy } else { gy - cy + 1i32 }
+		let dxE = if cx + 1i32 >= gx {
+			cx + 1i32 - gx
+		} else {
+			gx - cx - 1i32
+		}
+		let dxW = if cx - 1i32 >= gx {
+			cx - 1i32 - gx
+		} else {
+			gx - cx + 1i32
+		}
+		let dyS = if cy + 1i32 >= gy {
+			cy + 1i32 - gy
+		} else {
+			gy - cy - 1i32
+		}
+		let dyN = if cy - 1i32 >= gy {
+			cy - 1i32 - gy
+		} else {
+			gy - cy + 1i32
+		}
 		var pn: I64 = 0
 
 		if allowDiag {
@@ -301,7 +362,7 @@ fun FindAStarUniformInto(map: GridMap, start: GridPos, goal: GridPos, opts: Path
 				}
 			}
 			let diagG = curG + sqrt2
-			if hasE && hasS && (allowCut || openE && openS) && blocked[sRow + 1] == 0u8 {
+			if hasE && hasS && (allowCut || (openE && openS)) && blocked[sRow + 1] == 0u8 {
 				let nIdx = sRow + 1
 				if seenGen[nIdx] != gen {
 					seenGen[nIdx] = gen
@@ -322,7 +383,7 @@ fun FindAStarUniformInto(map: GridMap, start: GridPos, goal: GridPos, opts: Path
 					pn += 1
 				}
 			}
-			if hasE && hasN && (allowCut || openE && openN) && blocked[nRow + 1] == 0u8 {
+			if hasE && hasN && (allowCut || (openE && openN)) && blocked[nRow + 1] == 0u8 {
 				let nIdx = nRow + 1
 				if seenGen[nIdx] != gen {
 					seenGen[nIdx] = gen
@@ -343,7 +404,7 @@ fun FindAStarUniformInto(map: GridMap, start: GridPos, goal: GridPos, opts: Path
 					pn += 1
 				}
 			}
-			if hasW && hasS && (allowCut || openW && openS) && blocked[sRow - 1] == 0u8 {
+			if hasW && hasS && (allowCut || (openW && openS)) && blocked[sRow - 1] == 0u8 {
 				let nIdx = sRow - 1
 				if seenGen[nIdx] != gen {
 					seenGen[nIdx] = gen
@@ -364,7 +425,7 @@ fun FindAStarUniformInto(map: GridMap, start: GridPos, goal: GridPos, opts: Path
 					pn += 1
 				}
 			}
-			if hasW && hasN && (allowCut || openW && openN) && blocked[nRow - 1] == 0u8 {
+			if hasW && hasN && (allowCut || (openW && openN)) && blocked[nRow - 1] == 0u8 {
 				let nIdx = nRow - 1
 				if seenGen[nIdx] != gen {
 					seenGen[nIdx] = gen
@@ -482,9 +543,9 @@ fun FindAStarUniformInto(map: GridMap, start: GridPos, goal: GridPos, opts: Path
 			let pfNew = pendF[k]
 			let pgNew = pendG[k]
 			for hi > 0 {
-				let p = hi - 1 >> 2
+				let p = (hi - 1) >> 2
 				let pf = heapF[p]
-				if pfNew < pf || pfNew == pf && pgNew > heapG[p] {
+				if pfNew < pf || (pfNew == pf && pgNew > heapG[p]) {
 					let moved = heapIdx[p]
 					heapIdx[hi] = moved
 					heapF[hi] = pf

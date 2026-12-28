@@ -9,14 +9,20 @@ struct TestRng {
 
 def TestRng {
 	fun New(seed: U64) -> TestRng {
-		TestRng{ state: if seed == 0u64 { 0x9E3779B97F4A7C15u64 } else { seed } }
+		TestRng{
+			state: if seed == 0u64 {
+				0x9E3779B97F4A7C15u64
+			} else {
+				seed
+			}
+		}
 	}
 
 	fun NextU64(var self) -> U64 {
 		var x = self.state
-		x = x ^ x << 13
-		x = x ^ x >> 7
-		x = x ^ x << 17
+		x = x ^ (x << 13)
+		x = x ^ (x >> 7)
+		x = x ^ (x << 17)
 		self.state = x
 		x
 	}
@@ -48,7 +54,11 @@ fun BuildMaze256(t: ^testing.Test) -> GridMap {
 	for col < size - 4i32 {
 		var y: I32 = 0i32
 		for y < size {
-			let gap = if flip { y >= 4i32 && y <= 14i32 } else { y >= size - 15i32 && y <= size - 5i32 }
+			let gap = if flip {
+				y >= 4i32 && y <= 14i32
+			} else {
+				y >= size - 15i32 && y <= size - 5i32
+			}
 			if !gap {
 				map.SetBlocked(col, y, true)
 			}
@@ -291,7 +301,10 @@ fun TestDifferential200RandomMaps(t: ^testing.Test) {
 					.Some(ap) => {
 						let aPathCost = PathCost(map, ap)
 						t.Assert(ValidatePath(map, ap, opts), "astar path invalid on map " + m.ToString())
-						t.Assert(math.Abs(aPathCost - dPathCost) < 1.0e-9, "astar vs dijkstra cost mismatch on map " + m.ToString())
+						t.Assert(
+							math.Abs(aPathCost - dPathCost) < 1.0e-9,
+							"astar vs dijkstra cost mismatch on map " + m.ToString(),
+						)
 						t.Assert(math.Abs(aCost - dCost) < 1.0e-9, "astar ws cost mismatch on map " + m.ToString())
 					}
 					.None => t.Fail("astar missed reachable path on map " + m.ToString())
@@ -300,7 +313,10 @@ fun TestDifferential200RandomMaps(t: ^testing.Test) {
 					.Some(jp) => {
 						let jPathCost = PathCost(map, jp)
 						t.Assert(ValidatePath(map, jp, opts), "jps path invalid on map " + m.ToString())
-						t.Assert(math.Abs(jPathCost - dPathCost) < 1.0e-9, "jps vs dijkstra cost mismatch on map " + m.ToString())
+						t.Assert(
+							math.Abs(jPathCost - dPathCost) < 1.0e-9,
+							"jps vs dijkstra cost mismatch on map " + m.ToString(),
+						)
 						t.Assert(math.Abs(jCost - dCost) < 1.0e-9, "jps ws cost mismatch on map " + m.ToString())
 					}
 					.None => t.Fail("jps missed reachable path on map " + m.ToString())
@@ -338,7 +354,11 @@ fun TestWeightedAnd4DirDifferential(t: ^testing.Test) {
 				if r < 18 {
 					map.SetBlocked(x, y, true)
 				} else if r < 55 {
-					let cost = if m < 10 && r < 25 { 0.5 } else { 1.0 + (r % 5) as F64 }
+					let cost = if m < 10 && r < 25 {
+						0.5
+					} else {
+						1.0 + (r % 5) as F64
+					}
 					map.SetCost(x, y, cost)
 				}
 				x += 1i32
@@ -421,7 +441,10 @@ fun TestFlowFieldMatchesDijkstraAndWeightedCosts(t: ^testing.Test) {
 	t.Equal(islandDir.x as I64, 0, "island dirX 0")
 	t.Equal(islandDir.y as I64, 0, "island dirY 0")
 
-	let starts: List[GridPos] = [GridPos.New(0i32, 0i32), GridPos.New(8i32, 18i32), GridPos.New(13i32, 12i32), GridPos.New(19i32, 1i32)]
+	let starts: List[GridPos] = [
+		GridPos.New(0i32, 0i32), GridPos.New(8i32, 18i32), GridPos.New(13i32, 12i32),
+		GridPos.New(19i32, 1i32),
+	]
 	var i: I64 = 0
 	for i < starts.Len() {
 		let s = starts[i]
@@ -557,7 +580,7 @@ fun TestIndexedHeapDecreaseKeyAndFallback(t: ^testing.Test) {
 	// Expected pop order:
 	// 9(1.0), 3(5.0,g=9), 4(5.0,g=2), 0(10.0), 5(12.0), 2(15.0), 8(18.0), 1(20.0), 7(25.0), 6(50.0)
 	let expected: Slice[I32] = [9i32, 3i32, 4i32, 0i32, 5i32, 2i32, 8i32, 1i32, 7i32, 6i32]
-	var popped: List[I32] = []
+	let popped: List[I32] = []
 	for !ws.HeapEmpty() {
 		popped.Push(ws.HeapPop())
 	}
