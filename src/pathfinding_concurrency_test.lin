@@ -1,10 +1,8 @@
-@file:When(BuildTarget.IS_TEST)
+@file:When(BuildTarget.IS_TEST && BuildTarget.HAS_THREADS)
 
 import core.math
 import std.testing
 
-// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-061 / #ISSUE-063. Keep the concurrent
-// spawn race test in its own early-running test file before allocation-heavy suites.
 @Test
 fun TestConcurrentIndependentWorkspacesRace(t: ^testing.Test) {
 	var map = match GridMap.New(32i32, 32i32) {
