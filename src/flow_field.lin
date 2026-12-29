@@ -122,6 +122,108 @@ pub fun BuildFlowField(map: GridMap, goal: GridPos, opts: PathOptions) -> FlowFi
 	field
 }
 
+@NoGC
+fun FlowHeapPush4(heapIdx: List[I32], heapD: List[F64], var heapLen: I64, idx: I32, d: F64) {
+	var i = heapLen
+	heapLen = i + 1
+	for i > 0 {
+		let p = (i - 1) >> 2
+		let pd = heapD[p]
+		if d < pd {
+			heapIdx[i] = heapIdx[p]
+			heapD[i] = pd
+			i = p
+		} else {
+			break
+		}
+	}
+	heapIdx[i] = idx
+	heapD[i] = d
+}
+
+@NoGC
+fun FlowHeapPop4(heapIdx: List[I32], heapD: List[F64], var heapLen: I64) -> I32 {
+	let top = heapIdx[0]
+	let last = heapLen - 1
+	heapLen = last
+	if last == 0 {
+		return top
+	}
+	let moveIdx = heapIdx[last]
+	let moveD = heapD[last]
+	var i: I64 = 0
+	for true {
+		let c0 = (i << 2) + 1
+		if c0 >= last {
+			break
+		}
+		var best = c0
+		var bestD = heapD[c0]
+		if c0 + 3 < last {
+			let d1 = heapD[c0 + 1]
+			if d1 < bestD {
+				best = c0 + 1
+				bestD = d1
+			}
+			let d2 = heapD[c0 + 2]
+			if d2 < bestD {
+				best = c0 + 2
+				bestD = d2
+			}
+			let d3 = heapD[c0 + 3]
+			if d3 < bestD {
+				best = c0 + 3
+				bestD = d3
+			}
+		} else {
+			var c = c0 + 1
+			for c < last {
+				let cd = heapD[c]
+				if cd < bestD {
+					best = c
+					bestD = cd
+				}
+				c += 1
+			}
+		}
+		if bestD < moveD {
+			heapIdx[i] = heapIdx[best]
+			heapD[i] = bestD
+			i = best
+		} else {
+			break
+		}
+	}
+	heapIdx[i] = moveIdx
+	heapD[i] = moveD
+	top
+}
+
+@NoGC
+@Inline
+fun RelaxFlowNeighbor(
+	pIdx: I64,
+	newCost: F64,
+	dx: I8,
+	dy: I8,
+	dist: List[F64],
+	dirX: List[I8],
+	dirY: List[I8],
+	heapIdx: List[I32],
+	heapD: List[F64],
+	var heapLen: I64,
+	heapCap: I64,
+) {
+	if newCost < dist[pIdx] {
+		dist[pIdx] = newCost
+		dirX[pIdx] = dx
+		dirY[pIdx] = dy
+		if heapLen < heapCap {
+			FlowHeapPush4(heapIdx, heapD, var heapLen, pIdx as I32, newCost)
+		}
+	}
+}
+
 /// Rebuilds `field` in place reusing `ws` buffers.
 pub fun BuildFlowFieldInto(
 	map: GridMap,
@@ -158,10 +260,13 @@ pub fun BuildFlowFieldInto(
 		return
 	}
 
-	let gen = ws.BeginSearch(total)
+	_ = ws.BeginSearch(total)
+	// Lazy-deletion heap may hold up to ~2*total entries in dense diagonal relaxations.
+	ws.EnsureHeapCapacity(total * 2)
 	let goalIdx = goal.y as I64 * w64 + goal.x as I64
 	let allowDiag = opts.allowDiagonal
 	let allowCut = opts.allowCornerCutting
+	let isUniform = map.IsUniform()
 	let limit = if opts.maxNodesExpanded > 0 {
 		opts.maxNodesExpanded
 	} else {
@@ -173,136 +278,108 @@ pub fun BuildFlowFieldInto(
 	let dist = field.dist
 	let dirX = field.dirX
 	let dirY = field.dirY
-	let closedGen = ws.closedGen
-	let seenGen = ws.seenGen
-	let gScore = ws.gScore
+	let heapIdx = ws.heapIdx
+	let heapD = ws.heapF
+	let heapCap = heapIdx.Len()
+
+	let isPow2 = w64 > 0 && (w64 & w64 - 1) == 0
+	var wShift: I64 = 0
+	if isPow2 {
+		var tmp = w64
+		for tmp > 1 {
+			tmp = tmp >> 1
+			wShift += 1
+		}
+	}
+	let wMask = w64 - 1
 
 	dist[goalIdx] = 0.0
-	gScore[goalIdx] = 0.0
-	seenGen[goalIdx] = gen
-	ws.HeapPush(goalIdx as I32, 0.0, 0.0)
+	heapIdx[0] = goalIdx as I32
+	heapD[0] = 0.0
+	var heapLen: I64 = 1
 
 	var expanded: I64 = 0
-	for !ws.HeapEmpty() {
-		let curI32 = ws.HeapPop()
+	for heapLen > 0 {
+		let popD = heapD[0]
+		let curI32 = FlowHeapPop4(heapIdx, heapD, var heapLen)
 		let cur = curI32 as I64
-		if closedGen[cur] == gen {
+		let curDist = dist[cur]
+		if popD > curDist {
 			continue
 		}
 		if expanded >= limit {
+			ws.heapLen = heapLen
 			ws.lastExpanded = expanded
 			ws.lastLimitExceeded = true
 			return
 		}
-		closedGen[cur] = gen
 		expanded += 1
 
-		let cx = (cur % w64) as I32
-		let cy = (cur / w64) as I32
-		let curDist = dist[cur]
+		var cx: I32 = 0i32
+		var cy: I32 = 0i32
+		if isPow2 {
+			cx = (cur & wMask) as I32
+			cy = (cur >> wShift) as I32
+		} else {
+			let cy64 = cur / w64
+			cy = cy64 as I32
+			cx = (cur - cy64 * w64) as I32
+		}
+
 		// Forward agent step enters `cur`, so its cost uses `map.costs[cur]`.
-		let enterCost = costs[cur]
-		let diagCost = curDist + sqrt2 * enterCost
+		let enterCost = if isUniform { 1.0 } else { costs[cur] }
 		let cardCost = curDist + enterCost
 		let hasE = cx + 1i32 < w
 		let hasW = cx > 0i32
 		let hasS = cy + 1i32 < h
 		let hasN = cy > 0i32
+		let sRow = cur + w64
+		let nRow = cur - w64
 		let openE = hasE && blocked[cur + 1] == 0u8
 		let openW = hasW && blocked[cur - 1] == 0u8
-		let openS = hasS && blocked[cur + w64] == 0u8
-		let openN = hasN && blocked[cur - w64] == 0u8
+		let openS = hasS && blocked[sRow] == 0u8
+		let openN = hasN && blocked[nRow] == 0u8
 
 		if openE {
-			let pIdx = cur + 1
-			if closedGen[pIdx] != gen && cardCost < dist[pIdx] {
-				dist[pIdx] = cardCost
-				dirX[pIdx] = -1i8
-				dirY[pIdx] = 0i8
-				seenGen[pIdx] = gen
-				gScore[pIdx] = cardCost
-				ws.HeapPush(pIdx as I32, cardCost, cardCost)
-			}
+			RelaxFlowNeighbor(cur + 1, cardCost, -1i8, 0i8, dist, dirX, dirY, heapIdx, heapD, var heapLen, heapCap)
 		}
 		if openW {
-			let pIdx = cur - 1
-			if closedGen[pIdx] != gen && cardCost < dist[pIdx] {
-				dist[pIdx] = cardCost
-				dirX[pIdx] = 1i8
-				dirY[pIdx] = 0i8
-				seenGen[pIdx] = gen
-				gScore[pIdx] = cardCost
-				ws.HeapPush(pIdx as I32, cardCost, cardCost)
-			}
+			RelaxFlowNeighbor(cur - 1, cardCost, 1i8, 0i8, dist, dirX, dirY, heapIdx, heapD, var heapLen, heapCap)
 		}
 		if openS {
-			let pIdx = cur + w64
-			if closedGen[pIdx] != gen && cardCost < dist[pIdx] {
-				dist[pIdx] = cardCost
-				dirX[pIdx] = 0i8
-				dirY[pIdx] = -1i8
-				seenGen[pIdx] = gen
-				gScore[pIdx] = cardCost
-				ws.HeapPush(pIdx as I32, cardCost, cardCost)
-			}
+			RelaxFlowNeighbor(sRow, cardCost, 0i8, -1i8, dist, dirX, dirY, heapIdx, heapD, var heapLen, heapCap)
 		}
 		if openN {
-			let pIdx = cur - w64
-			if closedGen[pIdx] != gen && cardCost < dist[pIdx] {
-				dist[pIdx] = cardCost
-				dirX[pIdx] = 0i8
-				dirY[pIdx] = 1i8
-				seenGen[pIdx] = gen
-				gScore[pIdx] = cardCost
-				ws.HeapPush(pIdx as I32, cardCost, cardCost)
-			}
+			RelaxFlowNeighbor(nRow, cardCost, 0i8, 1i8, dist, dirX, dirY, heapIdx, heapD, var heapLen, heapCap)
 		}
 		if allowDiag {
-			if hasE && hasS && (allowCut || (openE && openS)) {
-				let pIdx = cur + w64 + 1
-				if blocked[pIdx] == 0u8 && closedGen[pIdx] != gen && diagCost < dist[pIdx] {
-					dist[pIdx] = diagCost
-					dirX[pIdx] = -1i8
-					dirY[pIdx] = -1i8
-					seenGen[pIdx] = gen
-					gScore[pIdx] = diagCost
-					ws.HeapPush(pIdx as I32, diagCost, diagCost)
-				}
+			let diagCost = curDist + sqrt2 * enterCost
+			if hasE && hasS && (allowCut || (openE && openS)) && blocked[sRow + 1] == 0u8 {
+				RelaxFlowNeighbor(
+					sRow + 1,
+					diagCost,
+					-1i8,
+					-1i8,
+					dist,
+					dirX,
+					dirY,
+					heapIdx,
+					heapD,
+					var heapLen,
+					heapCap,
+				)
 			}
-			if hasE && hasN && (allowCut || (openE && openN)) {
-				let pIdx = cur - w64 + 1
-				if blocked[pIdx] == 0u8 && closedGen[pIdx] != gen && diagCost < dist[pIdx] {
-					dist[pIdx] = diagCost
-					dirX[pIdx] = -1i8
-					dirY[pIdx] = 1i8
-					seenGen[pIdx] = gen
-					gScore[pIdx] = diagCost
-					ws.HeapPush(pIdx as I32, diagCost, diagCost)
-				}
+			if hasE && hasN && (allowCut || (openE && openN)) && blocked[nRow + 1] == 0u8 {
+				RelaxFlowNeighbor(nRow + 1, diagCost, -1i8, 1i8, dist, dirX, dirY, heapIdx, heapD, var heapLen, heapCap)
 			}
-			if hasW && hasS && (allowCut || (openW && openS)) {
-				let pIdx = cur + w64 - 1
-				if blocked[pIdx] == 0u8 && closedGen[pIdx] != gen && diagCost < dist[pIdx] {
-					dist[pIdx] = diagCost
-					dirX[pIdx] = 1i8
-					dirY[pIdx] = -1i8
-					seenGen[pIdx] = gen
-					gScore[pIdx] = diagCost
-					ws.HeapPush(pIdx as I32, diagCost, diagCost)
-				}
+			if hasW && hasS && (allowCut || (openW && openS)) && blocked[sRow - 1] == 0u8 {
+				RelaxFlowNeighbor(sRow - 1, diagCost, 1i8, -1i8, dist, dirX, dirY, heapIdx, heapD, var heapLen, heapCap)
 			}
-			if hasW && hasN && (allowCut || (openW && openN)) {
-				let pIdx = cur - w64 - 1
-				if blocked[pIdx] == 0u8 && closedGen[pIdx] != gen && diagCost < dist[pIdx] {
-					dist[pIdx] = diagCost
-					dirX[pIdx] = 1i8
-					dirY[pIdx] = 1i8
-					seenGen[pIdx] = gen
-					gScore[pIdx] = diagCost
-					ws.HeapPush(pIdx as I32, diagCost, diagCost)
-				}
+			if hasW && hasN && (allowCut || (openW && openN)) && blocked[nRow - 1] == 0u8 {
+				RelaxFlowNeighbor(nRow - 1, diagCost, 1i8, 1i8, dist, dirX, dirY, heapIdx, heapD, var heapLen, heapCap)
 			}
 		}
 	}
+	ws.heapLen = heapLen
 	ws.lastExpanded = expanded
 }

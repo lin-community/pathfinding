@@ -8,15 +8,15 @@
 
 ```toml
 [dependencies]
-"lin-community/pathfinding" = "0.1.4"
+"lin-community/pathfinding" = "0.1.6"
 ```
 
-要求 Lin `>=0.22.0`。
+要求 Lin `>=0.22.0-rc.1`。
 
 ## 核心特性
 
 - **等权与加权网格（`GridMap`）**：扁平行主序障碍字节与 `F64` 代价权重，同时提供检查式接口（`TrySetBlocked`、`TrySetCost`）与安全忽略越界的快捷接口（`SetBlocked`、`SetCost`）；自动维护 `MinCost()` 确保启发函数始终可采纳；内置 `MAX_GRID_CELLS`（4096 × 4096）分配前预算校验。
-- **Dijkstra 与 A\*（`FindDijkstra`、`FindAStar`）**：支持 4/8 方向移动、`allowCornerCutting` 斜切开关、`maxNodesExpanded` 展开上限、带索引的四叉最小堆、使用 `fixed` 指针固定缓冲区的 `@NoGC` 等权 A\* 快路径（`FindAStarUniformInto`），以及基于代际时间戳（`O(1)` 重置）的可复用工作区 `PathWorkspace`。
+- **Dijkstra 与 A\*（`FindDijkstra`、`FindAStar`）**：支持 4/8 方向移动、`allowCornerCutting` 斜切开关、`maxNodesExpanded` 展开上限、带索引的四叉最小堆、零 `unsafe` `@NoGC` 等权 A\* 快路径（惰性删除单键四叉最小堆 + 原地 `-1.0` 关闭标记），以及基于代际时间戳（`O(1)` 重置）的可复用工作区 `PathWorkspace`。
 - **跳点搜索（`FindJps`）**：无递归迭代实现，支持严格禁止斜切穿墙与允许斜切两种模式，并将跳点区间展开为逐格合法路径；遇到权重图或 4 方向查询时自动无缝回退至 `FindAStar`。
 - **流场（`BuildFlowField`、`BuildFlowFieldInto`）**：反向 Dijkstra 积分距离场与单位方向向量场，适合多智能体共用同一目标点，内置 `TracePath` 沿场追踪。
 - **视线路径平滑（`HasLineOfSight`、`SmoothPath`、`SmoothPathWithOptions`）**：整数 supercover Bresenham 视线检测（严格防斜切穿墙），结合指数探测 + 二分搜索的快速锚点平滑与预分配输出缓冲。
@@ -77,14 +77,14 @@ pub fun Example() {
 
 ## 性能基线
 
-历史基线，在隔离官方 `lin 0.20.2`（`aarch64-macos`）下运行 `lin bench . --samples 5 --time 200ms` 实测（早于 `0.1.3`/`0.1.4` 的四叉最小堆与 `fixed` 指针固定 `FindAStarUniformInto` 优化）：
+Apple Silicon（`aarch64-macos`，`Lin 0.22.0-rc.1`，`lin bench --opt speed --samples 5 --time 300ms .`）`0.1.5` 与 `0.1.6`（全仓 `0 unsafe` 惰性删除四叉最小堆、原地 `-1.0` 关闭标记、寄存器传递 JPS 扫描与共线快进视线平滑）前后对比：
 
-| 基准项 | 中位数（Median） | 波动（+/-） | 均值（Mean） | B/op | allocs/op |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `BenchAStar256` | `95.4 ms` | `6.2%` | `93.7 ms` | `0 B` | `0` |
-| `BenchJps256` | `3.2 ms` | `28.2%` | `3.4 ms` | `0 B` | `0` |
-| `BenchFlowField128` | `13.3 ms` | `12.9%` | `13.7 ms` | `0 B` | `0` |
-| `BenchSmoothPath` | `809.0 us` | `4.3%` | `789.5 us` | `1.1 KB` | `6` |
+| 基准项 | `0.1.5` 中位数（分配） | `0.1.6` 中位数（分配） | 提速 |
+| --- | ---: | ---: | ---: |
+| `BenchFlowField128` | `2.6 ms`（`0 B / 0`） | **`1.0 ms`**（`0 B / 0`） | **2.60x** |
+| `BenchJps256` | `394.0 us`（`0 B / 0`） | **`297.6 us`**（`0 B / 0`） | **1.32x** |
+| `BenchAStar256` | `11.6 ms`（`0 B / 0`） | **`9.0 ms`**（`0 B / 0`） | **1.29x**（`1 -> 0 unsafe`） |
+| `BenchSmoothPath` | `181.3 us`（`940 B / 4a`） | **`145.2 us`**（`508 B / 2a`） | **1.25x**（分配减少 `2.0x`） |
 
 在同一张 256 × 256 梳状迷宫上，`BenchJps256` 较 `BenchAStar256` 快约 30 倍；`BenchSmoothPath` 的少量分配仅来自返回的平滑路径 `List[GridPos]`。
 

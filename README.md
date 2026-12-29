@@ -8,15 +8,15 @@ Pure-Lin zero-dependency 2D grid pathfinding library targeting [Lin](https://git
 
 ```toml
 [dependencies]
-"lin-community/pathfinding" = "0.1.4"
+"lin-community/pathfinding" = "0.1.6"
 ```
 
-Requires Lin `>=0.22.0`.
+Requires Lin `>=0.22.0-rc.1`.
 
 ## Features
 
 - **Uniform & Weighted Grids (`GridMap`)**: flat row-major obstacle flags and `F64` traversal cost multipliers with checked (`TrySetBlocked`, `TrySetCost`) and infallible (`SetBlocked`, `SetCost`) APIs, automatic `MinCost()` tracking for admissible heuristics, and `MAX_GRID_CELLS` (4096 × 4096) pre-allocation budget checks.
-- **Dijkstra & A\* (`FindDijkstra`, `FindAStar`)**: 4- and 8-directional movement, configurable corner-cutting (`allowCornerCutting`), `maxNodesExpanded` guard, indexed 4-ary min-heap, `@NoGC` uniform A\* fast path with `fixed` pointer-pinned scratch buffers (`FindAStarUniformInto`), and caller-reusable `PathWorkspace` buffers with generation-stamped `O(1)` reset.
+- **Dijkstra & A\* (`FindDijkstra`, `FindAStar`)**: 4- and 8-directional movement, configurable corner-cutting (`allowCornerCutting`), `maxNodesExpanded` guard, indexed 4-ary min-heap, zero-`unsafe` `@NoGC` uniform A\* fast path with lazy-deletion single-key 4-ary heap and in-place `-1.0` closed sentinel, and caller-reusable `PathWorkspace` buffers with generation-stamped `O(1)` reset.
 - **Jump Point Search (`FindJps`)**: iterative (recursion-free) JPS for uniform-cost 8-directional grids supporting both strict no-corner-cutting and corner-cutting rules, expanding jump segments into cell-by-cell legal paths. Automatically falls back to A\* on weighted or 4-directional grids.
 - **Flow Field (`BuildFlowField`, `BuildFlowFieldInto`)**: reverse Dijkstra integration distance and unit direction grid for many-to-one steering, including `TracePath`.
 - **Line-of-Sight Smoothing (`HasLineOfSight`, `SmoothPath`, `SmoothPathWithOptions`)**: integer supercover Bresenham LOS with strict corner-cutting prevention, exponential + binary galloping waypoint reduction, and pre-sized output buffers.
@@ -77,14 +77,14 @@ pub fun Example() {
 
 ## Performance Baselines
 
-Historical baseline measured with isolated `lin 0.20.2` (`aarch64-macos`) via `lin bench . --samples 5 --time 200ms` (prior to the `0.1.3`/`0.1.4` 4-ary min-heap and `fixed` pointer-pinned `FindAStarUniformInto` optimizations):
+Apple Silicon (`aarch64-macos`, `Lin 0.22.0-rc.1`, `lin bench --opt speed --samples 5 --time 300ms .`) before (`0.1.5`) vs after (`0.1.6`, `0 unsafe` lazy-deletion 4-ary heaps, in-place `-1.0` closed sentinel, register-carried JPS scans, and collinear-skip LOS smoothing):
 
-| Benchmark | Median | +/- | Mean | B/op | allocs/op |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `BenchAStar256` | `95.4 ms` | `6.2%` | `93.7 ms` | `0 B` | `0` |
-| `BenchJps256` | `3.2 ms` | `28.2%` | `3.4 ms` | `0 B` | `0` |
-| `BenchFlowField128` | `13.3 ms` | `12.9%` | `13.7 ms` | `0 B` | `0` |
-| `BenchSmoothPath` | `809.0 us` | `4.3%` | `789.5 us` | `1.1 KB` | `6` |
+| Benchmark | `0.1.5` Median (allocs) | `0.1.6` Median (allocs) | Speedup |
+| --- | ---: | ---: | ---: |
+| `BenchFlowField128` | `2.6 ms` (`0 B / 0`) | **`1.0 ms`** (`0 B / 0`) | **2.60x** |
+| `BenchJps256` | `394.0 us` (`0 B / 0`) | **`297.6 us`** (`0 B / 0`) | **1.32x** |
+| `BenchAStar256` | `11.6 ms` (`0 B / 0`) | **`9.0 ms`** (`0 B / 0`) | **1.29x** (`1 -> 0 unsafe`) |
+| `BenchSmoothPath` | `181.3 us` (`940 B / 4a`) | **`145.2 us`** (`508 B / 2a`) | **1.25x** (`2.0x` fewer allocs) |
 
 `BenchJps256` runs ~30× faster than `BenchAStar256` on the same 256 × 256 comb maze by jumping across uniform corridors. `BenchSmoothPath` allocates only for the returned smoothed `List[GridPos]`.
 

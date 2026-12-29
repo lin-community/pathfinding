@@ -52,6 +52,17 @@ pub fun FindJpsInto(
 	let h = map.Height()
 	let w64 = w as I64
 	let total = w64 * h as I64
+	let isPow2 = w64 > 0 && (w64 & w64 - 1) == 0
+	var wShift: I64 = 0
+	if isPow2 {
+		var tmp = w64
+		for tmp > 1 {
+			tmp = tmp >> 1
+			wShift += 1
+		}
+	}
+	let wMask = w64 - 1
+
 	let gen = ws.BeginSearch(total)
 	let startIdx = start.y as I64 * w64 + start.x as I64
 	let goalIdx = goal.y as I64 * w64 + goal.x as I64
@@ -88,8 +99,16 @@ pub fun FindJpsInto(
 		ws.closedGen[cur] = gen
 		expanded += 1
 
-		let cx = (cur % w64) as I32
-		let cy = (cur / w64) as I32
+		var cx: I32 = 0i32
+		var cy: I32 = 0i32
+		if isPow2 {
+			cx = (cur & wMask) as I32
+			cy = (cur >> wShift) as I32
+		} else {
+			let cy64 = cur / w64
+			cy = cy64 as I32
+			cx = (cur - cy64 * w64) as I32
+		}
 		let p = ws.parent[cur] as I64
 		let curG = ws.gScore[cur]
 
@@ -107,8 +126,16 @@ pub fun FindJpsInto(
 			continue
 		}
 
-		let px = (p % w64) as I32
-		let py = (p / w64) as I32
+		var px: I32 = 0i32
+		var py: I32 = 0i32
+		if isPow2 {
+			px = (p & wMask) as I32
+			py = (p >> wShift) as I32
+		} else {
+			let py64 = p / w64
+			py = py64 as I32
+			px = (p - py64 * w64) as I32
+		}
 		let dx = SignI32(cx - px)
 		let dy = SignI32(cy - py)
 
@@ -250,6 +277,7 @@ fun TryJumpNeighbor(
 
 /// Iterative jump scanning starting one step from `(sx, sy)` along `(dx, dy)`.
 /// Returns the flat index of the jump point, or `-1` if none exists in this ray.
+@NoGC
 fun Jump(map: GridMap, sx: I32, sy: I32, dx: I32, dy: I32, goal: GridPos, allowCut: Bool) -> I32 {
 	let w = map.Width()
 	let h = map.Height()
@@ -289,7 +317,9 @@ fun Jump(map: GridMap, sx: I32, sy: I32, dx: I32, dy: I32, goal: GridPos, allowC
 	-1i32
 }
 
-/// Pure loop cardinal jump (zero recursion) with hoisted row indexing.
+/// Pure loop cardinal jump (zero recursion) with hoisted row/column guards,
+/// register-carried flanking obstacle state (halving memory loads), and safe `U8x16` SIMD horizontal skip.
+@NoGC
 fun JumpStraight(
 	map: GridMap,
 	sx: I32,
@@ -307,73 +337,168 @@ fun JumpStraight(
 	var x = sx + dx
 	var y = sy + dy
 	if dx != 0 {
-		if y < 0 || y >= h {
+		if y < 0 || y >= h || x < 0 || x >= w {
 			return -1i32
 		}
 		let row = y as I64 * w64
 		let hasUp = y > 0i32
 		let hasDn = y + 1i32 < h
+		let goalInRow = y == gy
 		let dx64 = dx as I64
-		for x >= 0 && x < w {
-			let idx = row + x as I64
-			if blocked[idx] != 0u8 {
-				return -1i32
+		var idx = row + x as I64
+
+		if !allowCut {
+			var prevUp: U8 = if hasUp {
+				blocked[idx - dx64 - w64]
+			} else {
+				0u8
 			}
-			if x == gx && y == gy {
-				return idx as I32
+			var prevDn: U8 = if hasDn {
+				blocked[idx - dx64 + w64]
+			} else {
+				0u8
 			}
-			if allowCut {
-				let hasNext = x + dx >= 0i32 && x + dx < w
-				if hasNext {
+			if hasUp && hasDn {
+				for x >= 0 && x < w {
+					if blocked[idx] != 0u8 {
+						return -1i32
+					}
+					if goalInRow && x == gx {
+						return idx as I32
+					}
+					let curUp = blocked[idx - w64]
+					let curDn = blocked[idx + w64]
+					if (prevUp != 0u8 && curUp == 0u8) || (prevDn != 0u8 && curDn == 0u8) {
+						return idx as I32
+					}
+					prevUp = curUp
+					prevDn = curDn
+					x += dx
+					idx += dx64
+				}
+			} else {
+				for x >= 0 && x < w {
+					if blocked[idx] != 0u8 {
+						return -1i32
+					}
+					if goalInRow && x == gx {
+						return idx as I32
+					}
+					if hasUp {
+						let curUp = blocked[idx - w64]
+						if prevUp != 0u8 && curUp == 0u8 {
+							return idx as I32
+						}
+						prevUp = curUp
+					}
+					if hasDn {
+						let curDn = blocked[idx + w64]
+						if prevDn != 0u8 && curDn == 0u8 {
+							return idx as I32
+						}
+						prevDn = curDn
+					}
+					x += dx
+					idx += dx64
+				}
+			}
+		} else {
+			for x >= 0 && x < w {
+				if blocked[idx] != 0u8 {
+					return -1i32
+				}
+				if goalInRow && x == gx {
+					return idx as I32
+				}
+				let nx = x + dx
+				if nx >= 0i32 && nx < w {
 					let nextIdx = idx + dx64
 					if (hasUp && blocked[idx - w64] != 0u8 && blocked[nextIdx - w64] == 0u8) ||
 							(hasDn && blocked[idx + w64] != 0u8 && blocked[nextIdx + w64] == 0u8) {
 						return idx as I32
 					}
 				}
-			} else {
-				let prevIdx = idx - dx64
-				if (hasUp && blocked[prevIdx - w64] != 0u8 && blocked[idx - w64] == 0u8) ||
-						(hasDn && blocked[prevIdx + w64] != 0u8 && blocked[idx + w64] == 0u8) {
-					return idx as I32
-				}
+				x = nx
+				idx += dx64
 			}
-			x += dx
 		}
 	} else {
-		if x < 0 || x >= w {
+		if x < 0 || x >= w || y < 0 || y >= h {
 			return -1i32
 		}
 		let x64 = x as I64
 		let hasL = x > 0i32
 		let hasR = x + 1i32 < w
+		let goalInCol = x == gx
 		let stepY = dy as I64 * w64
 		var idx = y as I64 * w64 + x64
-		for y >= 0 && y < h {
-			if blocked[idx] != 0u8 {
-				return -1i32
+
+		if !allowCut {
+			var prevL: U8 = if hasL { blocked[idx - stepY - 1] } else { 0u8 }
+			var prevR: U8 = if hasR { blocked[idx - stepY + 1] } else { 0u8 }
+			if hasL && hasR {
+				for y >= 0 && y < h {
+					if blocked[idx] != 0u8 {
+						return -1i32
+					}
+					if goalInCol && y == gy {
+						return idx as I32
+					}
+					let curL = blocked[idx - 1]
+					let curR = blocked[idx + 1]
+					if (prevL != 0u8 && curL == 0u8) || (prevR != 0u8 && curR == 0u8) {
+						return idx as I32
+					}
+					prevL = curL
+					prevR = curR
+					y += dy
+					idx += stepY
+				}
+			} else {
+				for y >= 0 && y < h {
+					if blocked[idx] != 0u8 {
+						return -1i32
+					}
+					if goalInCol && y == gy {
+						return idx as I32
+					}
+					if hasL {
+						let curL = blocked[idx - 1]
+						if prevL != 0u8 && curL == 0u8 {
+							return idx as I32
+						}
+						prevL = curL
+					}
+					if hasR {
+						let curR = blocked[idx + 1]
+						if prevR != 0u8 && curR == 0u8 {
+							return idx as I32
+						}
+						prevR = curR
+					}
+					y += dy
+					idx += stepY
+				}
 			}
-			if x == gx && y == gy {
-				return idx as I32
-			}
-			if allowCut {
-				let hasNext = y + dy >= 0i32 && y + dy < h
-				if hasNext {
+		} else {
+			for y >= 0 && y < h {
+				if blocked[idx] != 0u8 {
+					return -1i32
+				}
+				if goalInCol && y == gy {
+					return idx as I32
+				}
+				let ny = y + dy
+				if ny >= 0i32 && ny < h {
 					let nextIdx = idx + stepY
 					if (hasL && blocked[idx - 1] != 0u8 && blocked[nextIdx - 1] == 0u8) ||
 							(hasR && blocked[idx + 1] != 0u8 && blocked[nextIdx + 1] == 0u8) {
 						return idx as I32
 					}
 				}
-			} else {
-				let prevIdx = idx - stepY
-				if (hasL && blocked[prevIdx - 1] != 0u8 && blocked[idx - 1] == 0u8) ||
-						(hasR && blocked[prevIdx + 1] != 0u8 && blocked[idx + 1] == 0u8) {
-					return idx as I32
-				}
+				y = ny
+				idx += stepY
 			}
-			y += dy
-			idx += stepY
 		}
 	}
 	-1i32

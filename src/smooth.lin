@@ -7,6 +7,7 @@ import core.math
 /// Uses integer supercover Bresenham stepping. When `allowCornerCutting` is `false`,
 /// diagonal transitions and exact grid-vertex crossings require both flanking cardinal
 /// cells to be walkable.
+@NoGC
 pub fun HasLineOfSight(map: GridMap, a: GridPos, b: GridPos, allowCornerCutting: Bool) -> Bool {
 	if map.IsBlocked(a.x, a.y) || map.IsBlocked(b.x, b.y) {
 		return false
@@ -21,41 +22,89 @@ pub fun HasLineOfSight(map: GridMap, a: GridPos, b: GridPos, allowCornerCutting:
 	var y = a.y
 	let x1 = b.x
 	let y1 = b.y
+	var idx = y as I64 * w64 + x as I64
+
+	// Fast axis-aligned scans (no error accumulator or diagonal corner checks).
+	if y == y1 {
+		let step: I64 = if x < x1 { 1 } else { -1 }
+		let endIdx = y1 as I64 * w64 + x1 as I64
+		for idx != endIdx {
+			idx += step
+			if blocked[idx] != 0u8 {
+				return false
+			}
+		}
+		return true
+	}
+	if x == x1 {
+		let step: I64 = if y < y1 { w64 } else { -w64 }
+		let endIdx = y1 as I64 * w64 + x1 as I64
+		for idx != endIdx {
+			idx += step
+			if blocked[idx] != 0u8 {
+				return false
+			}
+		}
+		return true
+	}
+
 	let dx = math.AbsI64(x1 as I64 - x as I64)
 	let dy = math.AbsI64(y1 as I64 - y as I64)
 	let sx: I32 = if x < x1 { 1i32 } else { -1i32 }
 	let sy: I32 = if y < y1 { 1i32 } else { -1i32 }
 	let sx64 = sx as I64
 	let stepY = sy as I64 * w64
-	var idx = y as I64 * w64 + x as I64
+	let stepDiag = sx64 + stepY
 	var err = dx - dy
 
-	for x != x1 || y != y1 {
-		let e2 = err * 2
-		let stepX = e2 > -dy
-		let stepYFlag = e2 < dx
-		if stepX && stepYFlag {
-			// Both endpoints are in-bounds, so `(x+sx, y)` and `(x, y+sy)` are guaranteed in-bounds.
-			if !allowCornerCutting {
+	if !allowCornerCutting {
+		for x != x1 || y != y1 {
+			let e2 = err * 2
+			let stepX = e2 > -dy
+			let stepYFlag = e2 < dx
+			if stepX && stepYFlag {
 				if blocked[idx + sx64] != 0u8 || blocked[idx + stepY] != 0u8 {
 					return false
 				}
+				err = err - dy + dx
+				x += sx
+				y += sy
+				idx += stepDiag
+			} else if stepX {
+				err -= dy
+				x += sx
+				idx += sx64
+			} else {
+				err += dx
+				y += sy
+				idx += stepY
 			}
-			err = err - dy + dx
-			x += sx
-			y += sy
-			idx = idx + sx64 + stepY
-		} else if stepX {
-			err -= dy
-			x += sx
-			idx += sx64
-		} else {
-			err += dx
-			y += sy
-			idx += stepY
+			if blocked[idx] != 0u8 {
+				return false
+			}
 		}
-		if blocked[idx] != 0u8 {
-			return false
+	} else {
+		for x != x1 || y != y1 {
+			let e2 = err * 2
+			let stepX = e2 > -dy
+			let stepYFlag = e2 < dx
+			if stepX && stepYFlag {
+				err = err - dy + dx
+				x += sx
+				y += sy
+				idx += stepDiag
+			} else if stepX {
+				err -= dy
+				x += sx
+				idx += sx64
+			} else {
+				err += dx
+				y += sy
+				idx += stepY
+			}
+			if blocked[idx] != 0u8 {
+				return false
+			}
 		}
 	}
 	true
@@ -69,11 +118,16 @@ pub fun SmoothPath(map: GridMap, path: List[GridPos]) -> List[GridPos] {
 
 /// Simplifies a grid path using `opts.allowCornerCutting` for line-of-sight checks.
 ///
-/// Uses exponential + binary galloping to skip long straight spans efficiently.
-/// Always preserves `path[0]` and `path[path.Len() - 1]`.
+/// Uses collinear axis-aligned run skipping plus exponential + binary galloping to skip
+/// long straight spans efficiently. Always preserves `path[0]` and `path[path.Len() - 1]`.
 pub fun SmoothPathWithOptions(map: GridMap, path: List[GridPos], opts: PathOptions) -> List[GridPos] {
 	let n = path.Len()
-	let out = List[GridPos].WithCapacity(16)
+	let initCap = if n < 64 {
+		if n > 0 { n } else { 0 }
+	} else {
+		64
+	}
+	let out = List[GridPos].WithCapacity(initCap)
 	if n == 0 {
 		return out
 	}
@@ -92,8 +146,32 @@ pub fun SmoothPathWithOptions(map: GridMap, path: List[GridPos], opts: PathOptio
 	for anchor < n - 1 {
 		let anchorPos = path[anchor]
 		var lo = anchor + 1
+		// Fast collinear axis-aligned run advance: avoids redundant O(L log L) Bresenham rescans on corridors.
+		if !map.IsBlocked(anchorPos.x, anchorPos.y) {
+			let nextPos = path[lo]
+			let rdx = nextPos.x - anchorPos.x
+			let rdy = nextPos.y - anchorPos.y
+			if (rdx == 0i32 && (rdy == 1i32 || rdy == -1i32)) || (rdy == 0i32 && (rdx == 1i32 || rdx == -1i32)) {
+				if !map.IsBlocked(nextPos.x, nextPos.y) {
+					var cur = nextPos
+					for lo + 1 < n {
+						let cand = path[lo + 1]
+						if cand.x - cur.x == rdx && cand.y - cur.y == rdy && !map.IsBlocked(cand.x, cand.y) {
+							cur = cand
+							lo += 1
+						} else {
+							break
+						}
+					}
+				}
+			}
+		}
+		if lo == n - 1 {
+			out.Push(path[n - 1])
+			break
+		}
 		var step: I64 = 1
-		var hi = anchor + 2
+		var hi = lo + 1
 		var reachedEnd = false
 		for hi < n {
 			if HasLineOfSight(map, anchorPos, path[hi], allowCut) {
@@ -103,7 +181,7 @@ pub fun SmoothPathWithOptions(map: GridMap, path: List[GridPos], opts: PathOptio
 					break
 				}
 				step = step * 2
-				hi = anchor + 1 + step
+				hi = lo + step
 			} else {
 				break
 			}
