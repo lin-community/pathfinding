@@ -1,14 +1,25 @@
 # pathfinding
 
-Pure-Lin zero-dependency 2D grid pathfinding library targeting [Lin](https://github.com/linlang-dev/lin) `>= 0.20.0` (`native`, `wasm32`, and `js`).
+English | [简体中文](README.zh-CN.md)
+
+Pure-Lin zero-dependency 2D grid pathfinding library targeting [Lin](https://github.com/linlang-dev/lin) `>=0.22.0` (`native`, `wasm32`, and `js`).
+
+## Installation
+
+```toml
+[dependencies]
+"lin-community/pathfinding" = "0.1.4"
+```
+
+Requires Lin `>=0.22.0`.
 
 ## Features
 
 - **Uniform & Weighted Grids (`GridMap`)**: flat row-major obstacle flags and `F64` traversal cost multipliers with checked (`TrySetBlocked`, `TrySetCost`) and infallible (`SetBlocked`, `SetCost`) APIs, automatic `MinCost()` tracking for admissible heuristics, and `MAX_GRID_CELLS` (4096 × 4096) pre-allocation budget checks.
-- **Dijkstra & A\* (`FindDijkstra`, `FindAStar`)**: 4- and 8-directional movement, configurable corner-cutting (`allowCornerCutting`), `maxNodesExpanded` guard, and caller-reusable `PathWorkspace` buffers with generation-stamped `O(1)` reset.
+- **Dijkstra & A\* (`FindDijkstra`, `FindAStar`)**: 4- and 8-directional movement, configurable corner-cutting (`allowCornerCutting`), `maxNodesExpanded` guard, indexed 4-ary min-heap, `@NoGC` uniform A\* fast path with `fixed` pointer-pinned scratch buffers (`FindAStarUniformInto`), and caller-reusable `PathWorkspace` buffers with generation-stamped `O(1)` reset.
 - **Jump Point Search (`FindJps`)**: iterative (recursion-free) JPS for uniform-cost 8-directional grids supporting both strict no-corner-cutting and corner-cutting rules, expanding jump segments into cell-by-cell legal paths. Automatically falls back to A\* on weighted or 4-directional grids.
 - **Flow Field (`BuildFlowField`, `BuildFlowFieldInto`)**: reverse Dijkstra integration distance and unit direction grid for many-to-one steering, including `TracePath`.
-- **Line-of-Sight Smoothing (`HasLineOfSight`, `SmoothPath`, `SmoothPathWithOptions`)**: integer supercover Bresenham LOS with strict corner-cutting prevention and exponential + binary galloping waypoint reduction.
+- **Line-of-Sight Smoothing (`HasLineOfSight`, `SmoothPath`, `SmoothPathWithOptions`)**: integer supercover Bresenham LOS with strict corner-cutting prevention, exponential + binary galloping waypoint reduction, and pre-sized output buffers.
 - **Zero-Allocation Steady State**: `FindAStarInto`, `FindJpsInto`, `FindDijkstraInto`, and `BuildFlowFieldInto` reuse `PathWorkspace` scratch buffers (`0 B/op`, `0 allocs/op` in benchmarks).
 - **Portable & Pure Lin**: zero external dependencies, zero `unsafe`, and no `std.net`, `std.fs`, or `std.time` imports.
 
@@ -66,7 +77,7 @@ pub fun Example() {
 
 ## Performance Baselines
 
-Measured with isolated `lin 0.20.2` (`aarch64-macos`) via `lin bench . --samples 5 --time 200ms`:
+Historical baseline measured with isolated `lin 0.20.2` (`aarch64-macos`) via `lin bench . --samples 5 --time 200ms` (prior to the `0.1.3`/`0.1.4` 4-ary min-heap and `fixed` pointer-pinned `FindAStarUniformInto` optimizations):
 
 | Benchmark | Median | +/- | Mean | B/op | allocs/op |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -82,7 +93,7 @@ Measured with isolated `lin 0.20.2` (`aarch64-macos`) via `lin bench . --samples
 - Supports 2D regular rectangular grids only (no NavMesh triangulation, hex grids, or dynamic RVO/ORCA avoidance).
 - Jump Point Search (`FindJps`) only accelerates uniform-cost (`1.0`) 8-directional grids; weighted grids and 4-directional queries automatically fall back to `FindAStar`.
 - `SmoothPath` performs geometric obstacle line-of-sight smoothing only; on weighted grids it does not preserve minimum traversal cost around high-cost terrain tiles.
-- Floating-point path costs use `F64` (`core.math` is `F64`-only in Lin `0.20.2`); cross-platform cost comparisons should use a small epsilon (e.g. `1e-9`).
+- Floating-point path costs use `F64`; cross-platform cost comparisons should use a small epsilon (e.g. `1e-9`).
 - `PathWorkspace` is not synchronized for concurrent mutation; give each coroutine its own independent workspace.
 
 ## License

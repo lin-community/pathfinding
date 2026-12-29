@@ -1,14 +1,25 @@
 # pathfinding
 
-纯 Lin 零依赖二维网格寻路库，面向 [Lin](https://github.com/linlang-dev/lin) `>= 0.20.0`，无 IO/时钟依赖，可直接编译至 `native`、`wasm32` 与 `js`。
+[English](README.md) | 简体中文
+
+纯 Lin 零依赖二维网格寻路库，面向 [Lin](https://github.com/linlang-dev/lin) `>=0.22.0`，无 IO/时钟依赖，可直接编译至 `native`、`wasm32` 与 `js`。
+
+## 安装
+
+```toml
+[dependencies]
+"lin-community/pathfinding" = "0.1.4"
+```
+
+要求 Lin `>=0.22.0`。
 
 ## 核心特性
 
 - **等权与加权网格（`GridMap`）**：扁平行主序障碍字节与 `F64` 代价权重，同时提供检查式接口（`TrySetBlocked`、`TrySetCost`）与安全忽略越界的快捷接口（`SetBlocked`、`SetCost`）；自动维护 `MinCost()` 确保启发函数始终可采纳；内置 `MAX_GRID_CELLS`（4096 × 4096）分配前预算校验。
-- **Dijkstra 与 A\*（`FindDijkstra`、`FindAStar`）**：支持 4/8 方向移动、`allowCornerCutting` 斜切开关、`maxNodesExpanded` 展开上限，以及基于代际时间戳（`O(1)` 重置）的可复用工作区 `PathWorkspace`。
+- **Dijkstra 与 A\*（`FindDijkstra`、`FindAStar`）**：支持 4/8 方向移动、`allowCornerCutting` 斜切开关、`maxNodesExpanded` 展开上限、带索引的四叉最小堆、使用 `fixed` 指针固定缓冲区的 `@NoGC` 等权 A\* 快路径（`FindAStarUniformInto`），以及基于代际时间戳（`O(1)` 重置）的可复用工作区 `PathWorkspace`。
 - **跳点搜索（`FindJps`）**：无递归迭代实现，支持严格禁止斜切穿墙与允许斜切两种模式，并将跳点区间展开为逐格合法路径；遇到权重图或 4 方向查询时自动无缝回退至 `FindAStar`。
 - **流场（`BuildFlowField`、`BuildFlowFieldInto`）**：反向 Dijkstra 积分距离场与单位方向向量场，适合多智能体共用同一目标点，内置 `TracePath` 沿场追踪。
-- **视线路径平滑（`HasLineOfSight`、`SmoothPath`、`SmoothPathWithOptions`）**：整数 supercover Bresenham 视线检测（严格防斜切穿墙），结合指数探测 + 二分搜索的快速锚点平滑。
+- **视线路径平滑（`HasLineOfSight`、`SmoothPath`、`SmoothPathWithOptions`）**：整数 supercover Bresenham 视线检测（严格防斜切穿墙），结合指数探测 + 二分搜索的快速锚点平滑与预分配输出缓冲。
 - **稳态零堆分配**：`FindAStarInto`、`FindJpsInto`、`FindDijkstraInto`、`BuildFlowFieldInto` 均支持复用 `PathWorkspace` 预分配缓冲（基准测试实测 `0 B/op`、`0 allocs/op`）。
 - **纯 Lin 可移植**：零外部依赖、零 `unsafe`，不包含任何 `std.net`、`std.fs`、`std.time` 导入。
 
@@ -66,7 +77,7 @@ pub fun Example() {
 
 ## 性能基线
 
-在隔离官方 `lin 0.20.2`（`aarch64-macos`）下运行 `lin bench . --samples 5 --time 200ms` 的实测结果：
+历史基线，在隔离官方 `lin 0.20.2`（`aarch64-macos`）下运行 `lin bench . --samples 5 --time 200ms` 实测（早于 `0.1.3`/`0.1.4` 的四叉最小堆与 `fixed` 指针固定 `FindAStarUniformInto` 优化）：
 
 | 基准项 | 中位数（Median） | 波动（+/-） | 均值（Mean） | B/op | allocs/op |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -82,7 +93,7 @@ pub fun Example() {
 - 仅支持二维规则矩形网格，不包含 NavMesh 三角网格、六边形网格或动态 RVO/ORCA 避障。
 - 跳点搜索（`FindJps`）仅加速等代价（`1.0`）的八方向网格；存在权重地形或关闭斜向移动时自动回退至 `FindAStar`。
 - `SmoothPath` 仅基于障碍几何做视线平滑，在权重图上不保证绕开高代价地形格。
-- 浮点代价统一采用 `F64`（Lin `0.20.2` 中 `core.math` 仅提供 `F64` 重载）；跨平台回归对拍建议使用容差（如 `1e-9`）。
+- 浮点代价统一采用 `F64`；跨平台回归对拍建议使用容差（如 `1e-9`）。
 - `PathWorkspace` 不做内部锁同步，多协程并发寻路时应为每个协程分配独立的工作区实例。
 
 ## 许可证
