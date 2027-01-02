@@ -8,10 +8,10 @@
 
 ```toml
 [dependencies]
-"lin-community/pathfinding" = "0.1.6"
+"lin-community/pathfinding" = "0.1.8"
 ```
 
-要求 Lin `>=0.22.0-rc.1`。
+要求 Lin `>=0.22.0`。
 
 ## 核心特性
 
@@ -77,14 +77,14 @@ pub fun Example() {
 
 ## 性能基线
 
-Apple Silicon（`aarch64-macos`，`Lin 0.22.0-rc.1`，`lin bench --opt speed --samples 5 --time 300ms .`）`0.1.5` 与 `0.1.6`（全仓 `0 unsafe` 惰性删除四叉最小堆、原地 `-1.0` 关闭标记、寄存器传递 JPS 扫描与共线快进视线平滑）前后对比：
+Apple Silicon（`aarch64-macos`，`Lin 0.22.0`，`0.1.8`，`lin bench --opt speed --time 100ms --samples 3 .`，全仓 `0 unsafe` 惰性删除四叉最小堆、原地 `-1.0` 关闭标记、寄存器传递 JPS 扫描与共线快进视线平滑）：
 
-| 基准项 | `0.1.5` 中位数（分配） | `0.1.6` 中位数（分配） | 提速 |
+| 基准项 | `0.1.8` 中位数 | B/op | allocs/op |
 | --- | ---: | ---: | ---: |
-| `BenchFlowField128` | `2.6 ms`（`0 B / 0`） | **`1.0 ms`**（`0 B / 0`） | **2.60x** |
-| `BenchJps256` | `394.0 us`（`0 B / 0`） | **`297.6 us`**（`0 B / 0`） | **1.32x** |
-| `BenchAStar256` | `11.6 ms`（`0 B / 0`） | **`9.0 ms`**（`0 B / 0`） | **1.29x**（`1 -> 0 unsafe`） |
-| `BenchSmoothPath` | `181.3 us`（`940 B / 4a`） | **`145.2 us`**（`508 B / 2a`） | **1.25x**（分配减少 `2.0x`） |
+| `BenchFlowField128` | **`1.2 ms`** | `0 B` | `0` |
+| `BenchJps256` | **`360.4 us`** | `0 B` | `0` |
+| `BenchAStar256` | **`11.3 ms`** | `0 B` | `0` |
+| `BenchSmoothPath` | **`164.1 us`** | `896 B` | `3` |
 
 在同一张 256 × 256 梳状迷宫上，`BenchJps256` 较 `BenchAStar256` 快约 30 倍；`BenchSmoothPath` 的少量分配仅来自返回的平滑路径 `List[GridPos]`。
 

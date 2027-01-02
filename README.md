@@ -8,10 +8,10 @@ Pure-Lin zero-dependency 2D grid pathfinding library targeting [Lin](https://git
 
 ```toml
 [dependencies]
-"lin-community/pathfinding" = "0.1.6"
+"lin-community/pathfinding" = "0.1.8"
 ```
 
-Requires Lin `>=0.22.0-rc.1`.
+Requires Lin `>=0.22.0`.
 
 ## Features
 
@@ -77,14 +77,14 @@ pub fun Example() {
 
 ## Performance Baselines
 
-Apple Silicon (`aarch64-macos`, `Lin 0.22.0-rc.1`, `lin bench --opt speed --samples 5 --time 300ms .`) before (`0.1.5`) vs after (`0.1.6`, `0 unsafe` lazy-deletion 4-ary heaps, in-place `-1.0` closed sentinel, register-carried JPS scans, and collinear-skip LOS smoothing):
+Apple Silicon (`aarch64-macos`, `Lin 0.22.0`, `0.1.8`, `lin bench --opt speed --time 100ms --samples 3 .`, `0 unsafe` lazy-deletion 4-ary heaps, in-place `-1.0` closed sentinel, register-carried JPS scans, and collinear-skip LOS smoothing):
 
-| Benchmark | `0.1.5` Median (allocs) | `0.1.6` Median (allocs) | Speedup |
+| Benchmark | `0.1.8` Median | B/op | allocs/op |
 | --- | ---: | ---: | ---: |
-| `BenchFlowField128` | `2.6 ms` (`0 B / 0`) | **`1.0 ms`** (`0 B / 0`) | **2.60x** |
-| `BenchJps256` | `394.0 us` (`0 B / 0`) | **`297.6 us`** (`0 B / 0`) | **1.32x** |
-| `BenchAStar256` | `11.6 ms` (`0 B / 0`) | **`9.0 ms`** (`0 B / 0`) | **1.29x** (`1 -> 0 unsafe`) |
-| `BenchSmoothPath` | `181.3 us` (`940 B / 4a`) | **`145.2 us`** (`508 B / 2a`) | **1.25x** (`2.0x` fewer allocs) |
+| `BenchFlowField128` | **`1.2 ms`** | `0 B` | `0` |
+| `BenchJps256` | **`360.4 us`** | `0 B` | `0` |
+| `BenchAStar256` | **`11.3 ms`** | `0 B` | `0` |
+| `BenchSmoothPath` | **`164.1 us`** | `896 B` | `3` |
 
 `BenchJps256` runs ~30× faster than `BenchAStar256` on the same 256 × 256 comb maze by jumping across uniform corridors. `BenchSmoothPath` allocates only for the returned smoothed `List[GridPos]`.
 

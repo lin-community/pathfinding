@@ -1,0 +1,348 @@
+//! Single-key `@NoGC` uniform-cost A* fast path for grids `<= 512x512`.
+
+import core.math
+
+@NoGC
+fun FindAStarUniformSingleKey(
+	map: GridMap,
+	start: GridPos,
+	goal: GridPos,
+	opts: PathOptions,
+	gen: U32,
+	var ws: PathWorkspace,
+) -> I64 {
+	let w = map.width
+	let h = map.height
+	let w64 = w as I64
+	let isPow2 = w64 > 0 && (w64 & w64 - 1) == 0
+	var wShift: I64 = 0
+	if isPow2 {
+		var tmp = w64
+		for tmp > 1 {
+			tmp = tmp >> 1
+			wShift += 1
+		}
+	}
+	let wMask = w64 - 1
+
+	let startIdx = start.y as I64 * w64 + start.x as I64
+	let goalIdx = goal.y as I64 * w64 + goal.x as I64
+	let limit = if opts.maxNodesExpanded > 0 {
+		opts.maxNodesExpanded
+	} else {
+		0
+	}
+	let sqrt2 = math.SQRT2
+	let allowDiag = opts.allowDiagonal
+	let allowCut = opts.allowCornerCutting
+	let blocked = map.blocked
+	let gScore = ws.gScore
+	let parent = ws.parent
+	let seenGen = ws.seenGen
+	let heapIdx = ws.heapIdx
+	let heapK = ws.heapF
+	let heapCap = heapIdx.Len()
+	let gx = goal.x
+	let gy = goal.y
+	let total = w64 * h as I64
+	if total <= 0 || total > blocked.Len() || total > gScore.Len() || total > parent.Len() ||
+			total > seenGen.Len() || heapCap < total {
+		return -1
+	}
+
+	gScore[startIdx] = 0.0
+	parent[startIdx] = -1i32
+	seenGen[startIdx] = gen
+	let h0 = if allowDiag {
+		OctileXY(start.x, start.y, gx, gy)
+	} else {
+		ManhattanXY(start.x, start.y, gx, gy)
+	}
+	heapIdx[0] = startIdx as I32
+	heapK[0] = h0
+
+	var heapLen: I64 = 1
+	var expanded: I64 = 0
+
+	for heapLen > 0 {
+		let curI32 = FlowHeapPop4(heapIdx, heapK, var heapLen)
+		let cur = curI32 as I64
+		let curG = gScore[cur]
+		if curG < 0.0 {
+			continue
+		}
+		if cur == goalIdx {
+			ws.heapLen = heapLen
+			ws.lastExpanded = expanded
+			ws.lastCost = curG
+			return cur
+		}
+		if expanded >= limit {
+			ws.heapLen = heapLen
+			ws.lastExpanded = expanded
+			ws.lastLimitExceeded = true
+			return -1
+		}
+		// Sentinel -1.0 marks closed in-place on gScore (eliminates closedGen array reads/writes).
+		gScore[cur] = -1.0
+		expanded += 1
+
+		var cx: I32 = 0i32
+		var cy: I32 = 0i32
+		if isPow2 {
+			cx = (cur & wMask) as I32
+			cy = (cur >> wShift) as I32
+		} else {
+			let cy64 = cur / w64
+			cy = cy64 as I32
+			cx = (cur - cy64 * w64) as I32
+		}
+
+		let cardG = curG + 1.0
+		let hasE = cx + 1i32 < w
+		let hasW = cx > 0i32
+		let hasS = cy + 1i32 < h
+		let hasN = cy > 0i32
+		let sRow = cur + w64
+		let nRow = cur - w64
+		let openE = hasE && blocked[cur + 1] == 0u8
+		let openW = hasW && blocked[cur - 1] == 0u8
+		let openS = hasS && blocked[sRow] == 0u8
+		let openN = hasN && blocked[nRow] == 0u8
+		let dx0 = if cx >= gx { cx - gx } else { gx - cx }
+		let dy0 = if cy >= gy { cy - gy } else { gy - cy }
+		let dxE = if cx + 1i32 >= gx {
+			cx + 1i32 - gx
+		} else {
+			gx - cx - 1i32
+		}
+		let dxW = if cx - 1i32 >= gx {
+			cx - 1i32 - gx
+		} else {
+			gx - cx + 1i32
+		}
+		let dyS = if cy + 1i32 >= gy {
+			cy + 1i32 - gy
+		} else {
+			gy - cy - 1i32
+		}
+		let dyN = if cy - 1i32 >= gy {
+			cy - 1i32 - gy
+		} else {
+			gy - cy + 1i32
+		}
+
+		if allowDiag {
+			if openE {
+				RelaxUniformSingleKeyOctile(
+					cur + 1,
+					dxE,
+					dy0,
+					curI32,
+					cardG,
+					gen,
+					gScore,
+					parent,
+					seenGen,
+					heapIdx,
+					heapK,
+					var heapLen,
+					heapCap,
+				)
+			}
+			if openW {
+				RelaxUniformSingleKeyOctile(
+					cur - 1,
+					dxW,
+					dy0,
+					curI32,
+					cardG,
+					gen,
+					gScore,
+					parent,
+					seenGen,
+					heapIdx,
+					heapK,
+					var heapLen,
+					heapCap,
+				)
+			}
+			if openS {
+				RelaxUniformSingleKeyOctile(
+					sRow,
+					dx0,
+					dyS,
+					curI32,
+					cardG,
+					gen,
+					gScore,
+					parent,
+					seenGen,
+					heapIdx,
+					heapK,
+					var heapLen,
+					heapCap,
+				)
+			}
+			if openN {
+				RelaxUniformSingleKeyOctile(
+					nRow,
+					dx0,
+					dyN,
+					curI32,
+					cardG,
+					gen,
+					gScore,
+					parent,
+					seenGen,
+					heapIdx,
+					heapK,
+					var heapLen,
+					heapCap,
+				)
+			}
+			let diagG = curG + sqrt2
+			if hasE && hasS && (allowCut || (openE && openS)) && blocked[sRow + 1] == 0u8 {
+				RelaxUniformSingleKeyOctile(
+					sRow + 1,
+					dxE,
+					dyS,
+					curI32,
+					diagG,
+					gen,
+					gScore,
+					parent,
+					seenGen,
+					heapIdx,
+					heapK,
+					var heapLen,
+					heapCap,
+				)
+			}
+			if hasE && hasN && (allowCut || (openE && openN)) && blocked[nRow + 1] == 0u8 {
+				RelaxUniformSingleKeyOctile(
+					nRow + 1,
+					dxE,
+					dyN,
+					curI32,
+					diagG,
+					gen,
+					gScore,
+					parent,
+					seenGen,
+					heapIdx,
+					heapK,
+					var heapLen,
+					heapCap,
+				)
+			}
+			if hasW && hasS && (allowCut || (openW && openS)) && blocked[sRow - 1] == 0u8 {
+				RelaxUniformSingleKeyOctile(
+					sRow - 1,
+					dxW,
+					dyS,
+					curI32,
+					diagG,
+					gen,
+					gScore,
+					parent,
+					seenGen,
+					heapIdx,
+					heapK,
+					var heapLen,
+					heapCap,
+				)
+			}
+			if hasW && hasN && (allowCut || (openW && openN)) && blocked[nRow - 1] == 0u8 {
+				RelaxUniformSingleKeyOctile(
+					nRow - 1,
+					dxW,
+					dyN,
+					curI32,
+					diagG,
+					gen,
+					gScore,
+					parent,
+					seenGen,
+					heapIdx,
+					heapK,
+					var heapLen,
+					heapCap,
+				)
+			}
+		} else {
+			if openE {
+				RelaxUniformSingleKeyManhattan(
+					cur + 1,
+					dxE,
+					dy0,
+					curI32,
+					cardG,
+					gen,
+					gScore,
+					parent,
+					seenGen,
+					heapIdx,
+					heapK,
+					var heapLen,
+					heapCap,
+				)
+			}
+			if openW {
+				RelaxUniformSingleKeyManhattan(
+					cur - 1,
+					dxW,
+					dy0,
+					curI32,
+					cardG,
+					gen,
+					gScore,
+					parent,
+					seenGen,
+					heapIdx,
+					heapK,
+					var heapLen,
+					heapCap,
+				)
+			}
+			if openS {
+				RelaxUniformSingleKeyManhattan(
+					sRow,
+					dx0,
+					dyS,
+					curI32,
+					cardG,
+					gen,
+					gScore,
+					parent,
+					seenGen,
+					heapIdx,
+					heapK,
+					var heapLen,
+					heapCap,
+				)
+			}
+			if openN {
+				RelaxUniformSingleKeyManhattan(
+					nRow,
+					dx0,
+					dyN,
+					curI32,
+					cardG,
+					gen,
+					gScore,
+					parent,
+					seenGen,
+					heapIdx,
+					heapK,
+					var heapLen,
+					heapCap,
+				)
+			}
+		}
+	}
+
+	ws.heapLen = heapLen
+	ws.lastExpanded = expanded
+	-1
+}
